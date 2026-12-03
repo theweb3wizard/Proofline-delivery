@@ -1,0 +1,45 @@
+{
+  "name": "Proofline Solana Devnet Environment",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": {
+      "version": "22",
+      "pnpmVersion": "9.15.0"
+    },
+    "ghcr.io/devcontainers/features/rust:1": {
+      "version": "stable",
+      "profile": "default"
+    }
+  },
+  "containerEnv": {
+    "SOLANA_VERSION": "2.1.0",
+    "ANCHOR_VERSION": "0.31.1",
+    "PNPM_HOME": "/home/vscode/.local/share/pnpm"
+  },
+  "remoteEnv": {
+    "PATH": "/home/vscode/.local/share/solana/install/active_release/bin:/home/vscode/.avm/bin:/home/vscode/.cargo/bin:/home/vscode/.local/share/pnpm:${containerEnv:PATH}"
+  },
+  "mounts": [
+    "source=proofline-cargo-registry,target=/home/vscode/.cargo/registry,type=volume",
+    "source=proofline-cargo-git,target=/home/vscode/.cargo/git,type=volume",
+    "source=proofline-pnpm-store,target=/home/vscode/.local/share/pnpm/store,type=volume"
+  ],
+  "forwardPorts": [3000],
+  "portsAttributes": {
+    "3000": {
+      "label": "Proofline Next.js App",
+      "onAutoForward": "notify"
+    }
+  },
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "rust-lang.rust-analyzer",
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "tamasfe.even-better-toml"
+      ]
+    }
+  }
+}

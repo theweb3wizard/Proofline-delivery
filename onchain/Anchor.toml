@@ -1,0 +1,14 @@
+[features]
+seeds = false
+skip-lint = false
+
+[programs.localnet]
+proofline = "Fi6Q6QoKgYscoUnxXXeo8R1hcHYmXVaBuAKV9jBtyap7"
+
+[programs.devnet]
+proofline = "Fi6Q6QoKgYscoUnxXXeo8R1hcHYmXVaBuAKV9jBtyap7"
+
+[provider]
+cluster = "Devnet"
+wallet = "~/.config/solana/id.json"
+

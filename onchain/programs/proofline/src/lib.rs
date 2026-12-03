@@ -1,0 +1,634 @@
+#![allow(unexpected_cfgs)]
+
+use anchor_lang::prelude::*;
+use anchor_lang::solana_program::{
+    hash::{hash, hashv},
+    instruction::{AccountMeta, Instruction},
+    program::{invoke, invoke_signed},
+    system_instruction,
+};
+use anchor_spl::token::{Mint, Token};
+use switchboard_on_demand::{
+    default_queue, get_slot, Instructions, QueueAccountData, QuoteVerifier, SlotHashes,
+    SwitchboardQuote, SwitchboardQuoteExt,
+};
+
+mod errors;
+mod state;
+
+pub use errors::ProoflineError;
+pub use state::{ComparisonOperator, ResolutionRule};
+
+declare_id!("Fi6Q6QoKgYscoUnxXXeo8R1hcHYmXVaBuAKV9jBtyap7");
+
+/// PREDICT's public devnet pm-AMM deployment. The market engine is used
+/// unmodified; Proofline owns each created market's authority PDA.
+pub const PREDICT_PROGRAM_ID: Pubkey = pubkey!("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
+pub const TOKEN_METADATA_PROGRAM_ID: Pubkey = pubkey!("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
+pub const USDC_E8_TO_SWITCHBOARD_E18: i128 = 10_000_000_000;
+/// Minimum rent buffer for PREDICT Market (443B) + 2 Mints (82B*2) + Vault (165B) + 2 Metadata (~607B*2).
+pub const MIN_AUTHORITY_FUNDING: u64 = 30_000_000; // 0.03 SOL
+pub const MAX_AUTHORITY_FUNDING: u64 = 250_000_000; // 0.25 SOL
+pub const MAX_SETTLEMENT_WINDOW_SLOTS: u64 = 512;
+pub const MAX_MARKET_DURATION_SECS: i64 = 50 * 365 * 24 * 60 * 60;
+/// Must be replaced with the verified Switchboard SOL/USD feed hash before deployment.
+/// Zero is a fail-closed placeholder: market creation is disabled until pinned.
+pub const APPROVED_SOL_USD_FEED_ID: [u8; 32] = [0u8; 32];
+
+#[program]
+pub mod proofline {
+    use super::*;
+
+    /// Create a PREDICT market with a per-market Proofline PDA as its authority.
+    /// The creator funds the PDA's PREDICT account-creation costs, but does not
+    /// become the market resolver. Resolution rules are stored in a separate
+    /// PDA and have no update instruction.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_market(
+        ctx: Context<CreateMarket>,
+        market_id: u64,
+        end_ts: i64,
+        name: String,
+        feed_id: [u8; 32],
+        threshold_e8: u64,
+        comparison: ComparisonOperator,
+        target_slot: u64,
+        max_settlement_slot: u64,
+        max_age_slots: u16,
+        min_feed_samples: u8,
+        authority_funding_lamports: u64,
+    ) -> Result<()> {
+        let clock = Clock::get()?;
+        require!(
+            ctx.accounts.predict_program.key() == PREDICT_PROGRAM_ID,
+            ProoflineError::InvalidPredictProgram
+        );
+        require!(
+            ctx.accounts.token_metadata_program.key() == TOKEN_METADATA_PROGRAM_ID,
+            ProoflineError::InvalidMetadataProgram
+        );
+        require!(
+            ctx.accounts.predict_program.executable,
+            ProoflineError::InvalidPredictProgram
+        );
+        require!(
+            ctx.accounts.token_metadata_program.executable,
+            ProoflineError::InvalidMetadataProgram
+        );
+        require!(
+            !name.is_empty() && name.as_bytes().len() <= 64,
+            ProoflineError::InvalidMarketName
+        );
+        // Mirrors the current PREDICT program's five-minute minimum and 50-year maximum.
+        require!(end_ts > clock.unix_timestamp + 300, ProoflineError::InvalidMarketDuration);
+        require!(
+            end_ts <= clock.unix_timestamp.saturating_add(MAX_MARKET_DURATION_SECS),
+            ProoflineError::InvalidMarketDuration
+        );
+        require!(APPROVED_SOL_USD_FEED_ID != [0u8; 32], ProoflineError::FeedNotConfigured);
+        require!(feed_id == APPROVED_SOL_USD_FEED_ID, ProoflineError::InvalidFeedId);
+        require!(threshold_e8 > 0, ProoflineError::InvalidThreshold);
+        require!(target_slot > clock.slot, ProoflineError::InvalidTargetSlot);
+        require!(
+            max_settlement_slot > target_slot
+                && max_settlement_slot - target_slot <= MAX_SETTLEMENT_WINDOW_SLOTS,
+            ProoflineError::InvalidSettlementWindow
+        );
+        require!(max_age_slots > 0 && max_age_slots <= 512, ProoflineError::InvalidOracleFreshness);
+        require!(min_feed_samples > 0, ProoflineError::InvalidSamplePolicy);
+        require!(
+            authority_funding_lamports >= MIN_AUTHORITY_FUNDING
+                && authority_funding_lamports <= MAX_AUTHORITY_FUNDING,
+            ProoflineError::InvalidAuthorityFunding
+        );
+        require!(
+            ctx.accounts.market_authority.owner == &anchor_lang::system_program::ID
+                && ctx.accounts.market_authority.data_is_empty(),
+            ProoflineError::InvalidAuthorityAccount
+        );
+
+        validate_predict_pdas(&ctx.accounts, market_id)?;
+
+        // The PDA is the PREDICT market's authority AND rent payer. It is
+        // system-owned and has no data, so the System Program can debit it
+        // during PREDICT's normal initialize_market CPI. The creator supplies
+        // this per-market funding in the same atomic transaction.
+        invoke(
+            &system_instruction::transfer(
+                &ctx.accounts.creator.key(),
+                &ctx.accounts.market_authority.key(),
+                authority_funding_lamports,
+            ),
+            &[
+                ctx.accounts.creator.to_account_info(),
+                ctx.accounts.market_authority.to_account_info(),
+                ctx.accounts.system_program.to_account_info(),
+            ],
+        )?;
+
+        let init_ix = build_predict_initialize_market_ix(
+            market_id,
+            end_ts,
+            &name,
+            &ctx.accounts,
+        );
+        let market_id_bytes = market_id.to_le_bytes();
+        let authority_bump = [ctx.bumps.market_authority];
+        let authority_seeds: &[&[u8]] = &[
+            b"market-authority",
+            market_id_bytes.as_ref(),
+            authority_bump.as_ref(),
+        ];
+        invoke_signed(
+            &init_ix,
+            &[
+                ctx.accounts.market_authority.to_account_info(),
+                ctx.accounts.market.to_account_info(),
+                ctx.accounts.collateral_mint.to_account_info(),
+                ctx.accounts.yes_mint.to_account_info(),
+                ctx.accounts.no_mint.to_account_info(),
+                ctx.accounts.market_vault.to_account_info(),
+                ctx.accounts.yes_metadata.to_account_info(),
+                ctx.accounts.no_metadata.to_account_info(),
+                ctx.accounts.token_metadata_program.to_account_info(),
+                ctx.accounts.system_program.to_account_info(),
+                ctx.accounts.token_program.to_account_info(),
+                ctx.accounts.rent.to_account_info(),
+                ctx.accounts.predict_program.to_account_info(),
+            ],
+            &[authority_seeds],
+        )?;
+
+        let rule_hash = hashv(&[
+            b"PROOFLINE_RULE_V1",
+            ctx.accounts.market.key().as_ref(),
+            ctx.accounts.creator.key().as_ref(),
+            &market_id.to_le_bytes(),
+            &feed_id,
+            &threshold_e8.to_le_bytes(),
+            &[comparison_tag(comparison)],
+            &end_ts.to_le_bytes(),
+            &target_slot.to_le_bytes(),
+            &max_settlement_slot.to_le_bytes(),
+            &max_age_slots.to_le_bytes(),
+            &[min_feed_samples],
+        ])
+        .to_bytes();
+
+        let rule = &mut ctx.accounts.rule;
+        rule.market = ctx.accounts.market.key();
+        rule.creator = ctx.accounts.creator.key();
+        rule.market_id = market_id;
+        rule.feed_id = feed_id;
+        rule.threshold_e8 = threshold_e8;
+        rule.comparison = comparison;
+        rule.market_end_ts = end_ts;
+        rule.target_slot = target_slot;
+        rule.max_settlement_slot = max_settlement_slot;
+        rule.max_age_slots = max_age_slots;
+        rule.min_feed_samples = min_feed_samples;
+        rule.rule_hash = rule_hash;
+        rule.settled = false;
+        rule.settled_value_e8 = 0;
+        rule.settled_slot = 0;
+        rule.settled_at = 0;
+        rule.winning_side = 0;
+        rule.settled_by = Pubkey::default();
+        rule.authority_bump = ctx.bumps.market_authority;
+        rule.bump = ctx.bumps.rule;
+
+        emit!(ResolutionRuleCommitted {
+            market: rule.market,
+            creator: rule.creator,
+            market_id,
+            rule_hash,
+            feed_id,
+            threshold_e8,
+            target_slot,
+            max_settlement_slot,
+            market_authority: ctx.accounts.market_authority.key(),
+        });
+        Ok(())
+    }
+
+    /// Permissionless settlement. The verified Switchboard quote is checked
+    /// against the immutable rule, then Proofline invokes PREDICT's existing
+    /// creator-authority resolver using the market-authority PDA signature.
+    pub fn settle_market(ctx: Context<SettleMarket>) -> Result<()> {
+        let clock = &ctx.accounts.clock;
+        let rule = &mut ctx.accounts.rule;
+        require!(!rule.settled, ProoflineError::AlreadySettled);
+        require!(clock.unix_timestamp >= rule.market_end_ts, ProoflineError::MarketNotReady);
+        require!(clock.slot >= rule.target_slot, ProoflineError::MarketNotReady);
+        require!(
+            clock.slot <= rule.max_settlement_slot + rule.max_age_slots as u64,
+            ProoflineError::SettlementWindowExpired
+        );
+        require!(
+            ctx.accounts.market.owner == &ctx.accounts.predict_program.key(),
+            ProoflineError::InvalidMarketOwner
+        );
+        require_keys_eq!(ctx.accounts.market.key(), rule.market, ProoflineError::RuleMarketMismatch);
+        require_keys_eq!(
+            ctx.accounts.market_authority.key(),
+            market_authority_pda(rule.market_id).0,
+            ProoflineError::AuthorityMismatch
+        );
+
+        // Switchboard QuoteVerifier validates oracle signatures, queue
+        // authorization, signed slot hash and maximum quote age.
+        let verified_quote = QuoteVerifier::new()
+            .queue(&ctx.accounts.queue)
+            .slothash_sysvar(&ctx.accounts.slothashes)
+            .ix_sysvar(&ctx.accounts.instructions)
+            .clock_slot(get_slot(clock))
+            .max_age(rule.max_age_slots as u64)
+            .verify_account(&ctx.accounts.quote_account)
+            .map_err(|_| error!(ProoflineError::InvalidOracleQuote))?;
+
+        let feeds = verified_quote.feeds();
+        require!(feeds.len() == 1, ProoflineError::OracleFeedMismatch);
+        let feed = &feeds[0];
+        require!(feed.feed_id() == &rule.feed_id, ProoflineError::OracleFeedMismatch);
+        require!(
+            feed.min_oracle_samples() >= rule.min_feed_samples,
+            ProoflineError::InsufficientFeedSamples
+        );
+        let raw_value = feed.feed_value();
+        require!(raw_value > 0, ProoflineError::InvalidOracleValue);
+
+        // Switchboard feed values use 1e18 fixed-point precision. The rule
+        // stores USD * 1e8. All comparisons are integer-only (no float math).
+        let threshold_e18 = (rule.threshold_e8 as i128)
+            .checked_mul(USDC_E8_TO_SWITCHBOARD_E18)
+            .ok_or(ProoflineError::InvalidThreshold)?;
+        let yes_wins = evaluate_comparison(raw_value, threshold_e18, rule.comparison);
+
+        // quote_account.slot is the oracle-signed slot. It must be within the
+        // committed window; transaction submission time cannot rewrite it.
+        let signed_slot = ctx.accounts.quote_account.slot;
+        require!(signed_slot >= rule.target_slot, ProoflineError::QuoteBeforeTarget);
+        require!(signed_slot <= rule.max_settlement_slot, ProoflineError::QuoteAfterWindow);
+        require!(signed_slot <= clock.slot, ProoflineError::QuoteFromFuture);
+
+        let observed_value_e8 = raw_value / USDC_E8_TO_SWITCHBOARD_E18;
+        require!(
+            observed_value_e8 > 0 && observed_value_e8 <= u64::MAX as i128,
+            ProoflineError::InvalidOracleValue
+        );
+
+        let side_byte = if yes_wins { 0u8 } else { 1u8 }; // PREDICT Side::Yes=0, Side::No=1.
+        let resolve_ix = build_predict_resolve_market_ix(
+            ctx.accounts.predict_program.key(),
+            ctx.accounts.market.key(),
+            ctx.accounts.market_authority.key(),
+            side_byte,
+        );
+        let market_id_bytes = rule.market_id.to_le_bytes();
+        let authority_bump = [rule.authority_bump];
+        let authority_seeds: &[&[u8]] = &[
+            b"market-authority",
+            market_id_bytes.as_ref(),
+            authority_bump.as_ref(),
+        ];
+        invoke_signed(
+            &resolve_ix,
+            &[
+                ctx.accounts.market_authority.to_account_info(),
+                ctx.accounts.market.to_account_info(),
+                ctx.accounts.predict_program.to_account_info(),
+            ],
+            &[authority_seeds],
+        )?;
+
+        rule.settled = true;
+        rule.settled_value_e8 = observed_value_e8 as u64;
+        rule.settled_slot = signed_slot;
+        rule.settled_at = clock.unix_timestamp;
+        rule.winning_side = if yes_wins { 1 } else { 2 };
+        rule.settled_by = ctx.accounts.settler.key();
+
+        emit!(MarketSettled {
+            market: rule.market,
+            rule_hash: rule.rule_hash,
+            feed_id: rule.feed_id,
+            threshold_e8: rule.threshold_e8,
+            observed_value_e8: rule.settled_value_e8,
+            signed_slot,
+            settled_at: rule.settled_at,
+            winning_side: rule.winning_side,
+            settler: rule.settled_by,
+        });
+
+        // Return the unused account-creation SOL buffer to the original
+        // creator after the only authority-signing action has completed.
+        let remaining = ctx.accounts.market_authority.lamports();
+        if remaining > 0 {
+            let refund_ix = system_instruction::transfer(
+                &ctx.accounts.market_authority.key(),
+                &ctx.accounts.creator.key(),
+                remaining,
+            );
+            invoke_signed(
+                &refund_ix,
+                &[
+                    ctx.accounts.market_authority.to_account_info(),
+                    ctx.accounts.creator.to_account_info(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                &[authority_seeds],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Accounts)]
+#[instruction(market_id: u64)]
+pub struct CreateMarket<'info> {
+    #[account(mut)]
+    pub creator: Signer<'info>,
+    /// CHECK: Per-market PDA; remains a zero-data System Program account and
+    /// signs PREDICT create/resolve CPIs only through this program.
+    #[account(mut, seeds = [b"market-authority", market_id.to_le_bytes().as_ref()], bump)]
+    pub market_authority: UncheckedAccount<'info>,
+    /// CHECK: PREDICT PDA addresses are checked in validate_predict_pdas.
+    #[account(mut)]
+    pub market: UncheckedAccount<'info>,
+    /// CHECK: PREDICT PDA addresses are checked in validate_predict_pdas.
+    #[account(mut)]
+    pub yes_mint: UncheckedAccount<'info>,
+    /// CHECK: PREDICT PDA addresses are checked in validate_predict_pdas.
+    #[account(mut)]
+    pub no_mint: UncheckedAccount<'info>,
+    /// CHECK: PREDICT PDA addresses are checked in validate_predict_pdas.
+    #[account(mut)]
+    pub market_vault: UncheckedAccount<'info>,
+    /// CHECK: Metaplex metadata PDA is checked in validate_predict_pdas.
+    #[account(mut)]
+    pub yes_metadata: UncheckedAccount<'info>,
+    /// CHECK: Metaplex metadata PDA is checked in validate_predict_pdas.
+    #[account(mut)]
+    pub no_metadata: UncheckedAccount<'info>,
+    pub collateral_mint: Account<'info, Mint>,
+    /// CHECK: Exact executable PREDICT program is checked in handler.
+    pub predict_program: UncheckedAccount<'info>,
+    /// CHECK: Exact executable Metaplex program is checked in handler.
+    pub token_metadata_program: UncheckedAccount<'info>,
+    pub token_program: Program<'info, Token>,
+    pub system_program: Program<'info, System>,
+    pub rent: Sysvar<'info, Rent>,
+    #[account(
+        init,
+        payer = creator,
+        space = ResolutionRule::LEN,
+        seeds = [ResolutionRule::SEED, market.key().as_ref()],
+        bump,
+    )]
+    pub rule: Account<'info, ResolutionRule>,
+}
+
+#[derive(Accounts)]
+pub struct SettleMarket<'info> {
+    pub settler: Signer<'info>,
+    /// CHECK: PREDICT-owned market; its address is matched to the immutable rule in the handler.
+    #[account(mut, owner = PREDICT_PROGRAM_ID)]
+    pub market: UncheckedAccount<'info>,
+    #[account(
+        mut,
+        seeds = [ResolutionRule::SEED, market.key().as_ref()],
+        bump = rule.bump,
+    )]
+    pub rule: Account<'info, ResolutionRule>,
+    /// CHECK: Must be the creator recorded in the immutable rule; receives
+    /// unused account-creation funding only after settlement.
+    #[account(mut, address = rule.creator)]
+    pub creator: UncheckedAccount<'info>,
+    /// CHECK: Derived from the market ID recorded in the already-validated rule.
+    #[account(mut, seeds = [b"market-authority", rule.market_id.to_le_bytes().as_ref()], bump = rule.authority_bump)]
+    pub market_authority: UncheckedAccount<'info>,
+    /// CHECK: Exact executable PREDICT program is checked in handler.
+    #[account(address = PREDICT_PROGRAM_ID, executable)]
+    pub predict_program: UncheckedAccount<'info>,
+    #[account(address = default_queue())]
+    pub queue: AccountLoader<'info, QueueAccountData>,
+    #[account(address = quote_account.canonical_key(&default_queue()))]
+    pub quote_account: Box<Account<'info, SwitchboardQuote>>,
+    pub slothashes: Sysvar<'info, SlotHashes>,
+    pub instructions: Sysvar<'info, Instructions>,
+    pub clock: Sysvar<'info, Clock>,
+    pub system_program: Program<'info, System>,
+}
+
+#[event]
+pub struct ResolutionRuleCommitted {
+    pub market: Pubkey,
+    pub creator: Pubkey,
+    pub market_id: u64,
+    pub rule_hash: [u8; 32],
+    pub feed_id: [u8; 32],
+    pub threshold_e8: u64,
+    pub target_slot: u64,
+    pub max_settlement_slot: u64,
+    pub market_authority: Pubkey,
+}
+
+#[event]
+pub struct MarketSettled {
+    pub market: Pubkey,
+    pub rule_hash: [u8; 32],
+    pub feed_id: [u8; 32],
+    pub threshold_e8: u64,
+    pub observed_value_e8: u64,
+    pub signed_slot: u64,
+    pub settled_at: i64,
+    /// 1 = YES, 2 = NO.
+    pub winning_side: u8,
+    pub settler: Pubkey,
+}
+
+fn comparison_tag(comparison: ComparisonOperator) -> u8 {
+    match comparison {
+        ComparisonOperator::GreaterThanOrEqual => 0,
+        ComparisonOperator::LessThanOrEqual => 1,
+    }
+}
+
+/// Integer-only comparator shared by the on-chain settlement path and unit tests.
+fn evaluate_comparison(
+    observed_value_e18: i128,
+    threshold_e18: i128,
+    comparison: ComparisonOperator,
+) -> bool {
+    match comparison {
+        ComparisonOperator::GreaterThanOrEqual => observed_value_e18 >= threshold_e18,
+        ComparisonOperator::LessThanOrEqual => observed_value_e18 <= threshold_e18,
+    }
+}
+
+fn market_authority_pda(market_id: u64) -> (Pubkey, u8) {
+    Pubkey::find_program_address(
+        &[b"market-authority", market_id.to_le_bytes().as_ref()],
+        &crate::ID,
+    )
+}
+
+fn validate_predict_pdas(accounts: &CreateMarket, market_id: u64) -> Result<()> {
+    let predict_id = PREDICT_PROGRAM_ID;
+    let market_id_bytes = market_id.to_le_bytes();
+    let expected_market = Pubkey::find_program_address(
+        &[b"market", market_id_bytes.as_ref()],
+        &predict_id,
+    ).0;
+    let expected_yes = Pubkey::find_program_address(
+        &[b"yes_mint", accounts.market.key().as_ref()],
+        &predict_id,
+    ).0;
+    let expected_no = Pubkey::find_program_address(
+        &[b"no_mint", accounts.market.key().as_ref()],
+        &predict_id,
+    ).0;
+    let expected_vault = Pubkey::find_program_address(
+        &[b"vault", accounts.market.key().as_ref()],
+        &predict_id,
+    ).0;
+    let metadata_program = TOKEN_METADATA_PROGRAM_ID;
+    let expected_yes_metadata = Pubkey::find_program_address(
+        &[b"metadata", metadata_program.as_ref(), accounts.yes_mint.key().as_ref()],
+        &metadata_program,
+    ).0;
+    let expected_no_metadata = Pubkey::find_program_address(
+        &[b"metadata", metadata_program.as_ref(), accounts.no_mint.key().as_ref()],
+        &metadata_program,
+    ).0;
+
+    require_keys_eq!(accounts.market.key(), expected_market, ProoflineError::InvalidPredictPda);
+    require_keys_eq!(accounts.yes_mint.key(), expected_yes, ProoflineError::InvalidPredictPda);
+    require_keys_eq!(accounts.no_mint.key(), expected_no, ProoflineError::InvalidPredictPda);
+    require_keys_eq!(accounts.market_vault.key(), expected_vault, ProoflineError::InvalidPredictPda);
+    require_keys_eq!(accounts.yes_metadata.key(), expected_yes_metadata, ProoflineError::InvalidPredictPda);
+    require_keys_eq!(accounts.no_metadata.key(), expected_no_metadata, ProoflineError::InvalidPredictPda);
+    Ok(())
+}
+
+fn build_predict_initialize_market_ix(
+    market_id: u64,
+    end_ts: i64,
+    name: &str,
+    accounts: &CreateMarket,
+) -> Instruction {
+    let mut data = anchor_discriminator("global:initialize_market").to_vec();
+    data.extend_from_slice(&market_id.to_le_bytes());
+    data.extend_from_slice(&end_ts.to_le_bytes());
+    data.extend_from_slice(&(name.as_bytes().len() as u32).to_le_bytes());
+    data.extend_from_slice(name.as_bytes());
+    data.extend_from_slice(&5_000u16.to_le_bytes()); // 50/50 opening price.
+
+    Instruction {
+        program_id: PREDICT_PROGRAM_ID,
+        accounts: vec![
+            AccountMeta::new(accounts.market_authority.key(), true),
+            AccountMeta::new(accounts.market.key(), false),
+            AccountMeta::new_readonly(accounts.collateral_mint.key(), false),
+            AccountMeta::new(accounts.yes_mint.key(), false),
+            AccountMeta::new(accounts.no_mint.key(), false),
+            AccountMeta::new(accounts.market_vault.key(), false),
+            AccountMeta::new(accounts.yes_metadata.key(), false),
+            AccountMeta::new(accounts.no_metadata.key(), false),
+            AccountMeta::new_readonly(accounts.token_metadata_program.key(), false),
+            AccountMeta::new_readonly(accounts.system_program.key(), false),
+            AccountMeta::new_readonly(accounts.token_program.key(), false),
+            AccountMeta::new_readonly(accounts.rent.key(), false),
+        ],
+        data,
+    }
+}
+
+fn build_predict_resolve_market_ix(
+    program_id: Pubkey,
+    market: Pubkey,
+    authority: Pubkey,
+    side: u8,
+) -> Instruction {
+    let mut data = anchor_discriminator("global:resolve_market").to_vec();
+    data.push(side); // PREDICT Side enum Borsh tag: Yes=0, No=1.
+    Instruction {
+        program_id,
+        accounts: vec![
+            AccountMeta::new_readonly(authority, true),
+            AccountMeta::new(market, false),
+        ],
+        data,
+    }
+}
+
+fn anchor_discriminator(name: &str) -> [u8; 8] {
+    let digest = hash(name.as_bytes()).to_bytes();
+    let mut discriminator = [0u8; 8];
+    discriminator.copy_from_slice(&digest[..8]);
+    discriminator
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn predict_cpi_discriminators_match_anchor_sha256_convention() {
+        assert_eq!(
+            anchor_discriminator("global:initialize_market"),
+            [35, 35, 189, 193, 155, 48, 170, 203],
+        );
+        assert_eq!(
+            anchor_discriminator("global:resolve_market"),
+            [155, 23, 80, 173, 46, 74, 23, 239],
+        );
+    }
+
+    #[test]
+    fn comparison_tags_match_borsh_enum_order() {
+        assert_eq!(comparison_tag(ComparisonOperator::GreaterThanOrEqual), 0);
+        assert_eq!(comparison_tag(ComparisonOperator::LessThanOrEqual), 1);
+    }
+
+    #[test]
+    fn settlement_comparison_is_inclusive_and_integer_only() {
+        assert!(evaluate_comparison(200_000_000_000, 200_000_000_000, ComparisonOperator::GreaterThanOrEqual));
+        assert!(!evaluate_comparison(199_999_999_999, 200_000_000_000, ComparisonOperator::GreaterThanOrEqual));
+        assert!(evaluate_comparison(200_000_000_000, 200_000_000_000, ComparisonOperator::LessThanOrEqual));
+        assert!(evaluate_comparison(199_999_999_999, 200_000_000_000, ComparisonOperator::LessThanOrEqual));
+        assert!(!evaluate_comparison(200_000_000_001, 200_000_000_000, ComparisonOperator::LessThanOrEqual));
+    }
+
+    #[test]
+    fn resolve_market_cpi_encoding_matches_predict_abi() {
+        let market = Pubkey::new_unique();
+        let authority = Pubkey::new_unique();
+
+        let ix_yes = build_predict_resolve_market_ix(PREDICT_PROGRAM_ID, market, authority, 0);
+        assert_eq!(ix_yes.program_id, PREDICT_PROGRAM_ID);
+        assert_eq!(ix_yes.accounts.len(), 2);
+        assert_eq!(ix_yes.accounts[0], AccountMeta::new_readonly(authority, true));
+        assert_eq!(ix_yes.accounts[1], AccountMeta::new(market, false));
+        assert_eq!(&ix_yes.data[..8], &anchor_discriminator("global:resolve_market"));
+        assert_eq!(ix_yes.data[8], 0u8); // Side::Yes
+
+        let ix_no = build_predict_resolve_market_ix(PREDICT_PROGRAM_ID, market, authority, 1);
+        assert_eq!(ix_no.data[8], 1u8); // Side::No
+    }
+
+    #[test]
+    fn market_authority_pda_differs_from_arbitrary_creator() {
+        let creator = Pubkey::new_unique();
+        let (authority, _bump) = market_authority_pda(42);
+        assert_ne!(authority, creator);
+        assert_ne!(authority, market_authority_pda(43).0);
+    }
+
+    #[test]
+    fn threshold_e8_to_e18_conversion_does_not_overflow_for_realistic_prices() {
+        let threshold_e8: u64 = 1_000_000 * 100_000_000; // $1,000,000.00
+        let threshold_e18 = (threshold_e8 as i128).checked_mul(USDC_E8_TO_SWITCHBOARD_E18);
+        assert!(threshold_e18.is_some());
+    }
+}

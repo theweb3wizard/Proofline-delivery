@@ -1,0 +1,29 @@
+{
+  "name": "@proofline/web",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "@proofline/core": "workspace:*",
+    "@anchor-lang/core": "^1.0.0",
+    "@pm-amm/sdk": "^0.1.0",
+    "@solana/web3.js": "^1.98.4",
+    "@switchboard-xyz/on-demand": "^3.10.6",
+    "next": "^16.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "@coral-xyz/anchor": "^0.31.1",
+    "@switchboard-xyz/common": "^5.8.5",
+    "buffer": "^6.0.3"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.8.3"
+  }
+}

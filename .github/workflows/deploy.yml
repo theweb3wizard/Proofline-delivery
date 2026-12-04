@@ -18,7 +18,7 @@ jobs:
     name: Build & Deploy Proofline to Solana Devnet
     runs-on: ubuntu-24.04
     env:
-      SOLANA_VERSION: "2.2.14"
+      SOLANA_VERSION: "3.0.0"
       ANCHOR_VERSION: "0.31.1"
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +58,7 @@ jobs:
       - name: Build, Test & Deploy Anchor Program
         working-directory: onchain
         run: |
-          anchor build -- --tools-version v1.54 --arch sbpf
+          anchor build
           cargo test -p proofline
           anchor deploy --provider.cluster devnet
 

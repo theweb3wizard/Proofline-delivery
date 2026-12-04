@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SOLANA_VERSION="${SOLANA_VERSION:-2.2.14}"
+SOLANA_VERSION="${SOLANA_VERSION:-3.0.0}"
 ANCHOR_VERSION="${ANCHOR_VERSION:-0.31.1}"
 
 echo "==> [1/6] Installing Linux build dependencies..."

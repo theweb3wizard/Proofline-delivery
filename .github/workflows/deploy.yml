@@ -58,6 +58,8 @@ jobs:
       - name: Build, Test & Deploy Anchor Program
         working-directory: onchain
         run: |
+          cargo generate-lockfile
+          cargo update -p anchor-lang@1.2.2 --precise 0.31.3 || true
           cargo build-sbf
           mkdir -p target/idl
           anchor idl build -o target/idl/proofline.json

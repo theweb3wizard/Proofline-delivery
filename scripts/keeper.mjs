@@ -14,7 +14,12 @@
 import fs from "node:fs";
 import { createRequire } from "node:module";
 
-const require = createRequire(import.meta.url);
+let require = createRequire(import.meta.url);
+try {
+  require.resolve("@solana/web3.js");
+} catch {
+  require = createRequire(new URL("../apps/web/package.json", import.meta.url));
+}
 const {
   Connection,
   Keypair,

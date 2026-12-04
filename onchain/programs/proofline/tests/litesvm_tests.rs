@@ -82,6 +82,7 @@ fn derive_predict_pdas(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_create_market_ix(
     proofline_id: Pubkey,
     creator: Pubkey,

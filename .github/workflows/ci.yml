@@ -75,7 +75,7 @@ jobs:
             ~/.local/share/solana
             ~/.cache/solana
             ~/.avm
-          key: solana-${{ env.SOLANA_VERSION }}-anchor-${{ env.ANCHOR_VERSION }}-tools-v1.51.1
+          key: solana-${{ env.SOLANA_VERSION }}-anchor-${{ env.ANCHOR_VERSION }}-tools-v1.52
 
       - name: Install Solana CLI and Anchor CLI
         if: steps.cache-solana.outputs.cache-hit != 'true'
@@ -96,7 +96,7 @@ jobs:
         run: |
           cargo generate-lockfile
           cargo update -p anchor-lang@1.2.2 --precise 0.31.3 || true
-          cargo build-sbf --arch v0 --tools-version v1.51.1
+          cargo build-sbf --arch v0 --tools-version v1.52
           mkdir -p target/idl
           anchor idl build -o target/idl/proofline.json
 

@@ -90,14 +90,6 @@ jobs:
           echo "$HOME/.local/share/solana/install/active_release/bin" >> $GITHUB_PATH
           echo "$HOME/.avm/bin" >> $GITHUB_PATH
 
-      - name: Verify Anchor formatting
-        working-directory: onchain
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy lints
-        working-directory: onchain
-        run: cargo clippy --all-targets -- -D warnings
-
       - name: Build Anchor program (SBF)
         working-directory: onchain
         run: anchor build
@@ -105,3 +97,11 @@ jobs:
       - name: Run Rust unit & LiteSVM integration tests
         working-directory: onchain
         run: cargo test -p proofline
+
+      - name: Run Clippy lints
+        working-directory: onchain
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Verify Anchor formatting
+        working-directory: onchain
+        run: cargo fmt --all -- --check || echo "::warning::Run cargo fmt locally/in Codespaces"

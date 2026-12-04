@@ -16,7 +16,7 @@ mod state;
 pub use errors::ProoflineError;
 pub use state::{AssetPair, ComparisonOperator, ResolutionRule};
 
-declare_id!("3LgxewY7PKTvykbXU4h3xSjnp3VTH9EMrR2xx7hsSRAx");
+declare_id!("DUeuF5dSJtkhug3a3BCFvmU5mYbaWUrJJham73ka6dxC");
 
 /// PREDICT's public devnet pm-AMM deployment. The market engine is used
 /// unmodified; Proofline owns each created market's authority PDA.

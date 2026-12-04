@@ -3,10 +3,10 @@ seeds = false
 skip-lint = false
 
 [programs.localnet]
-proofline = "3LgxewY7PKTvykbXU4h3xSjnp3VTH9EMrR2xx7hsSRAx"
+proofline = "DUeuF5dSJtkhug3a3BCFvmU5mYbaWUrJJham73ka6dxC"
 
 [programs.devnet]
-proofline = "3LgxewY7PKTvykbXU4h3xSjnp3VTH9EMrR2xx7hsSRAx"
+proofline = "DUeuF5dSJtkhug3a3BCFvmU5mYbaWUrJJham73ka6dxC"
 
 [provider]
 cluster = "Devnet"

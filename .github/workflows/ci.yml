@@ -100,6 +100,14 @@ jobs:
           mkdir -p target/idl
           anchor idl build -o target/idl/proofline.json
 
+      - name: Run Rust unit & LiteSVM integration tests
+        working-directory: onchain
+        run: cargo test -p proofline
+
+      - name: Build sBPFv3 binary for Devnet (SIMD-0500)
+        working-directory: onchain
+        run: cargo build-sbf
+
       - name: Upload compiled program & IDL artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -108,10 +116,6 @@ jobs:
             onchain/target/deploy/proofline.so
             onchain/target/idl/proofline.json
           retention-days: 7
-
-      - name: Run Rust unit & LiteSVM integration tests
-        working-directory: onchain
-        run: cargo test -p proofline
 
       - name: Run Clippy lints
         working-directory: onchain

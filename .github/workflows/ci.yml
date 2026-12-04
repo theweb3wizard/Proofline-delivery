@@ -92,7 +92,7 @@ jobs:
 
       - name: Build Anchor program (SBF)
         working-directory: onchain
-        run: anchor build -- --tools-version v1.51.1
+        run: anchor build -- --tools-version v1.54 --arch sbpf
 
       - name: Run Rust unit & LiteSVM integration tests
         working-directory: onchain

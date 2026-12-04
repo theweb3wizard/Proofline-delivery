@@ -40,7 +40,7 @@ jobs:
           NEXT_PUBLIC_SOLANA_CLUSTER: devnet
           NEXT_PUBLIC_PREDICT_PROGRAM_ID: GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y
           NEXT_PUBLIC_PREDICT_COLLATERAL_MINT: 3WQ8hCqTNwjrh8WzE2XyoZoUrd1miPcwWfMkmFPUMEWZ
-          NEXT_PUBLIC_PROOFLINE_PROGRAM_ID: Fi6Q6QoKgYscoUnxXXeo8R1hcHYmXVaBuAKV9jBtyap7
+          NEXT_PUBLIC_PROOFLINE_PROGRAM_ID: 3LgxewY7PKTvykbXU4h3xSjnp3VTH9EMrR2xx7hsSRAx
           NEXT_PUBLIC_SWITCHBOARD_CROSSBAR_URL: https://crossbar.switchboard.xyz
         run: pnpm --filter @proofline/web build
 

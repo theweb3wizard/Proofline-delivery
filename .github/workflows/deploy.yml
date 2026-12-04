@@ -35,32 +35,49 @@ jobs:
         with:
           workspaces: onchain
 
+      - name: Cache Solana and AVM toolchains
+        id: cache-solana
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/solana
+            ~/.avm
+          key: solana-${{ env.SOLANA_VERSION }}-anchor-${{ env.ANCHOR_VERSION }}
+
       - name: Install Solana & Anchor CLI
+        if: steps.cache-solana.outputs.cache-hit != 'true'
         run: |
           sh -c "$(curl -sSfL https://release.anza.xyz/v${{ env.SOLANA_VERSION }}/install)"
           export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
           cargo install --git https://github.com/coral-xyz/anchor avm --locked
           avm install ${{ env.ANCHOR_VERSION }}
           avm use ${{ env.ANCHOR_VERSION }}
+
+      - name: Add Solana & AVM to PATH
+        run: |
           echo "$HOME/.local/share/solana/install/active_release/bin" >> $GITHUB_PATH
           echo "$HOME/.avm/bin" >> $GITHUB_PATH
 
       - name: Configure Devnet Wallet from GitHub Secret
         env:
           DEVNET_DEPLOY_KEYPAIR: ${{ secrets.DEVNET_DEPLOY_KEYPAIR }}
+          PROOFLINE_PROGRAM_KEYPAIR: ${{ secrets.PROOFLINE_PROGRAM_KEYPAIR }}
         run: |
           test -n "$DEVNET_DEPLOY_KEYPAIR" || { echo "Missing DEVNET_DEPLOY_KEYPAIR secret"; exit 1; }
-          mkdir -p ~/.config/solana
+          test -n "$PROOFLINE_PROGRAM_KEYPAIR" || { echo "Missing PROOFLINE_PROGRAM_KEYPAIR secret"; exit 1; }
+          mkdir -p ~/.config/solana onchain/target/deploy
           echo "$DEVNET_DEPLOY_KEYPAIR" > ~/.config/solana/id.json
+          echo "$PROOFLINE_PROGRAM_KEYPAIR" > onchain/target/deploy/proofline-keypair.json
           solana config set --url devnet
-          solana balance || solana airdrop 2 --url devnet || true
+          solana address
+          solana balance
 
       - name: Build, Test & Deploy Anchor Program
         working-directory: onchain
         run: |
           cargo generate-lockfile
           cargo update -p anchor-lang@1.2.2 --precise 0.31.3 || true
-          cargo build-sbf
+          cargo build-sbf --arch v0
           mkdir -p target/idl
           anchor idl build -o target/idl/proofline.json
           cargo test -p proofline

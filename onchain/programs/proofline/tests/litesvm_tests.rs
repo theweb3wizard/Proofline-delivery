@@ -277,8 +277,7 @@ fn settle_market_rejects_already_settled_and_unexpired_rules() {
     )
     .unwrap();
 
-    let queue = Pubkey::new_from_array(switchboard_on_demand::default_queue().to_bytes());
-    let quote_account = Pubkey::new_unique();
+    let price_update = Pubkey::new_unique();
 
     let ix = Instruction {
         program_id,
@@ -289,10 +288,7 @@ fn settle_market_rejects_already_settled_and_unexpired_rules() {
             AccountMeta::new(creator.pubkey(), false),
             AccountMeta::new(market_authority, false),
             AccountMeta::new_readonly(predict_id, false),
-            AccountMeta::new_readonly(queue, false),
-            AccountMeta::new_readonly(quote_account, false),
-            AccountMeta::new_readonly(sysvar::slot_hashes::ID, false),
-            AccountMeta::new_readonly(sysvar::instructions::ID, false),
+            AccountMeta::new_readonly(price_update, false),
             AccountMeta::new_readonly(sysvar::clock::ID, false),
             AccountMeta::new_readonly(system_program::ID, false),
         ],

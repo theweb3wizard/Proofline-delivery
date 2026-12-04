@@ -48,7 +48,7 @@ jobs:
     name: Anchor Build, Rust Tests & Security Lint
     runs-on: ubuntu-24.04
     env:
-      SOLANA_VERSION: "3.0.0"
+      SOLANA_VERSION: "stable"
       ANCHOR_VERSION: "0.31.3"
     steps:
       - uses: actions/checkout@v4
@@ -92,7 +92,10 @@ jobs:
 
       - name: Build Anchor program (SBF)
         working-directory: onchain
-        run: anchor build -- --tools-version v1.54
+        run: |
+          cargo build-sbf
+          mkdir -p target/idl
+          anchor idl build -o target/idl/proofline.json
 
       - name: Run Rust unit & LiteSVM integration tests
         working-directory: onchain

@@ -48,7 +48,7 @@ jobs:
     name: Anchor Build, Rust Tests & Security Lint
     runs-on: ubuntu-24.04
     env:
-      SOLANA_VERSION: "stable"
+      SOLANA_VERSION: "4.4.2"
       ANCHOR_VERSION: "0.31.3"
     steps:
       - uses: actions/checkout@v4

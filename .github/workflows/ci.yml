@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       SOLANA_VERSION: "3.0.0"
-      ANCHOR_VERSION: "0.31.1"
+      ANCHOR_VERSION: "0.31.3"
     steps:
       - uses: actions/checkout@v4
 
@@ -92,10 +92,7 @@ jobs:
 
       - name: Build Anchor program (SBF)
         working-directory: onchain
-        run: |
-          cargo generate-lockfile
-          cargo tree -i digest -i crypto-common -i block-buffer -i zeroize || true
-          anchor build -- --tools-version v1.51.1
+        run: anchor build -- --tools-version v1.54
 
       - name: Run Rust unit & LiteSVM integration tests
         working-directory: onchain

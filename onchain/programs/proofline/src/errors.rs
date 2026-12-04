@@ -16,9 +16,9 @@ pub enum ProoflineError {
     InvalidAuthorityFunding,
     #[msg("Market authority PDA must be an empty system account")]
     InvalidAuthorityAccount,
-    #[msg("Approved Switchboard feed ID for this pair has not been pinned in the program before deployment")]
+    #[msg("Approved Pyth feed ID for this pair has not been pinned in the program before deployment")]
     FeedNotConfigured,
-    #[msg("Feed ID does not match the pinned Switchboard feed for this asset pair")]
+    #[msg("Feed ID does not match the pinned Pyth feed for this asset pair")]
     InvalidFeedId,
     #[msg("Threshold must be positive")]
     InvalidThreshold,
@@ -36,9 +36,9 @@ pub enum ProoflineError {
     AlreadySettled,
     #[msg("Settlement window has expired")]
     SettlementWindowExpired,
-    #[msg("Switchboard quote is invalid or cannot be verified")]
+    #[msg("Pyth price update is invalid or too stale")]
     InvalidOracleQuote,
-    #[msg("Switchboard quote account does not contain exactly the committed feed")]
+    #[msg("Pyth price update account does not match the committed feed")]
     OracleFeedMismatch,
     #[msg("Oracle quote slot is before the target slot")]
     QuoteBeforeTarget,

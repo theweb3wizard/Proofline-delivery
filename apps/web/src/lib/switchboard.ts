@@ -1,38 +1,46 @@
-import * as sb from "@switchboard-xyz/on-demand";
-import { CrossbarClient } from "@switchboard-xyz/common";
-import type {
-  Connection,
-  PublicKey,
-  Transaction,
-  TransactionInstruction,
-  VersionedTransaction,
-} from "@solana/web3.js";
+import { PublicKey, type Connection, type Transaction, type TransactionInstruction, type VersionedTransaction } from "@solana/web3.js";
 import { buildSettleMarketInstruction } from "./controller";
 
+const PYTH_FEED_ACCOUNTS: Record<string, string> = {
+  // Pyth sponsored PriceUpdateV2 push accounts on Solana Devnet (owned by rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ)
+  "0xef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE", // SOL/USD
+  "0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43": "4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo", // BTC/USD
+  "0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace": "4Ruku1Seg5iaUQT9pQmbfR9RB1r4iYWmiZhrh9A2idwo", // ETH/USD
+};
+
 export function getSwitchboardFeedId(override?: string): string {
-  const feedId = override || process.env.NEXT_PUBLIC_SWITCHBOARD_FEED_ID;
-  if (!feedId) throw new Error("Switchboard feed ID is not configured.");
+  const feedId =
+    override ||
+    process.env.NEXT_PUBLIC_SWITCHBOARD_FEED_ID ||
+    "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d";
   const normalized = feedId.toLowerCase().replace(/^0x/, "");
-  if (!/^[0-9a-f]{64}$/.test(normalized)) throw new Error("Switchboard feed ID must be 32-byte hex.");
+  if (!/^[0-9a-f]{64}$/.test(normalized)) throw new Error("Feed ID must be 32-byte hex.");
   return `0x${normalized}`;
 }
 
-/** Minimal browser-wallet surface required by Anchor/Switchboard. */
+export function getPythPriceUpdateAccount(feedIdHex: string): PublicKey {
+  const normalized = getSwitchboardFeedId(feedIdHex);
+  const addr = PYTH_FEED_ACCOUNTS[normalized];
+  if (!addr) {
+    throw new Error(`No Pyth PriceUpdateV2 account mapped for feed ${normalized}.`);
+  }
+  return new PublicKey(addr);
+}
+
+/** Minimal browser-wallet surface required by Proofline settlement. */
 export interface ProoflineWallet {
   publicKey: PublicKey;
   signTransaction<T extends Transaction | VersionedTransaction>(transaction: T): Promise<T>;
 }
 
 export interface SettlementInstructionBundle {
-  queue: PublicKey;
-  quoteAccount: PublicKey;
+  priceUpdate: PublicKey;
   instructions: TransactionInstruction[];
 }
 
 /**
- * Build Switchboard's managed quote update instructions and append Proofline's
- * settlement instruction. The instructions must be submitted atomically in
- * this order.
+ * Build Proofline's permissionless `settle_market` instruction using the live
+ * Pyth `PriceUpdateV2` account for the market's committed feed ID.
  */
 export async function buildSettlementInstructionBundle(args: {
   connection: Connection;
@@ -42,31 +50,17 @@ export async function buildSettlementInstructionBundle(args: {
   feedId?: string;
 }): Promise<SettlementInstructionBundle> {
   const feedId = getSwitchboardFeedId(args.feedId);
-  const anchorProgram = await sb.AnchorUtils.loadProgramFromConnection(
-    args.connection,
-    args.wallet as Parameters<typeof sb.AnchorUtils.loadProgramFromConnection>[1],
-  );
-  const crossbar = CrossbarClient.default();
-  const queue = await sb.Queue.loadDefault(anchorProgram);
-  const [quoteAccount] = sb.OracleQuote.getCanonicalPubkey(queue.pubkey, [feedId]);
-
-  const updateInstructions = await queue.fetchManagedUpdateIxs(crossbar, [feedId], {
-    numSignatures: 3,
-    variableOverrides: {},
-    payer: args.wallet.publicKey,
-  });
+  const priceUpdate = getPythPriceUpdateAccount(feedId);
 
   const settleInstruction = buildSettleMarketInstruction({
     settler: args.wallet.publicKey,
     creator: args.creator,
     marketId: args.marketId,
-    queue: queue.pubkey,
-    quoteAccount,
+    priceUpdate,
   });
 
   return {
-    queue: queue.pubkey,
-    quoteAccount,
-    instructions: [...updateInstructions, settleInstruction],
+    priceUpdate,
+    instructions: [settleInstruction],
   };
 }

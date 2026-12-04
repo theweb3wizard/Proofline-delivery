@@ -8,10 +8,7 @@ use anchor_lang::solana_program::{
     system_instruction,
 };
 use anchor_spl::token::{Mint, Token};
-use switchboard_on_demand::{
-    default_queue, get_slot, Instructions, QueueAccountData, QuoteVerifier, SlotHashes,
-    SwitchboardQuote, SwitchboardQuoteExt,
-};
+use pyth_solana_receiver_sdk::price_update::PriceUpdateV2;
 
 mod errors;
 mod state;
@@ -25,7 +22,6 @@ declare_id!("Fi6Q6QoKgYscoUnxXXeo8R1hcHYmXVaBuAKV9jBtyap7");
 /// unmodified; Proofline owns each created market's authority PDA.
 pub const PREDICT_PROGRAM_ID: Pubkey = pubkey!("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 pub const TOKEN_METADATA_PROGRAM_ID: Pubkey = pubkey!("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
-pub const USDC_E8_TO_SWITCHBOARD_E18: i128 = 10_000_000_000;
 /// Minimum rent buffer: PREDICT Market (443B) + 2 Mints + Vault + 2 Metadata (~0.0202 SOL)
 /// plus the 0.01 SOL permissionless settler bounty.
 pub const MIN_AUTHORITY_FUNDING: u64 = 40_000_000; // 0.04 SOL
@@ -37,11 +33,19 @@ pub const PRIMARY_WINDOW_SLOTS: u64 = 64;
 pub const MAX_SETTLEMENT_WINDOW_SLOTS: u64 = 2048;
 pub const MAX_MARKET_DURATION_SECS: i64 = 50 * 365 * 24 * 60 * 60;
 
-/// Must be replaced with verified Switchboard devnet feed hashes before deployment.
-/// Zero is a fail-closed placeholder: market creation for a pair is disabled until pinned.
-pub const APPROVED_SOL_USD_FEED_ID: [u8; 32] = [0u8; 32];
-pub const APPROVED_BTC_USD_FEED_ID: [u8; 32] = [0u8; 32];
-pub const APPROVED_ETH_USD_FEED_ID: [u8; 32] = [0u8; 32];
+/// Pinned Pyth Network price feed IDs (SOL/USD, BTC/USD, ETH/USD).
+pub const APPROVED_SOL_USD_FEED_ID: [u8; 32] = [
+    0xef, 0x0d, 0x8b, 0x6f, 0xda, 0x2c, 0xeb, 0xa4, 0x1d, 0xa1, 0x5d, 0x40, 0x95, 0xd1, 0xda, 0x39,
+    0x2a, 0x0d, 0x2f, 0x8e, 0xd0, 0xc6, 0xc7, 0xbc, 0x0f, 0x4c, 0xfa, 0xc8, 0xc2, 0x80, 0xb5, 0x6d,
+];
+pub const APPROVED_BTC_USD_FEED_ID: [u8; 32] = [
+    0xe6, 0x2d, 0xf6, 0xc8, 0xb4, 0xa8, 0x5f, 0xe1, 0xa6, 0x7d, 0xb4, 0x4d, 0xc1, 0x2d, 0xe5, 0xdb,
+    0x33, 0x0f, 0x7a, 0xc6, 0x6b, 0x72, 0xdc, 0x65, 0x8a, 0xfe, 0xdf, 0x0f, 0x4a, 0x41, 0x5b, 0x43,
+];
+pub const APPROVED_ETH_USD_FEED_ID: [u8; 32] = [
+    0xff, 0x61, 0x49, 0x1a, 0x93, 0x11, 0x12, 0xdd, 0xf1, 0xbd, 0x81, 0x47, 0xcd, 0x1b, 0x64, 0x13,
+    0x75, 0xf7, 0x9f, 0x58, 0x25, 0x12, 0x6d, 0x66, 0x54, 0x80, 0x87, 0x46, 0x34, 0xfd, 0x0a, 0xce,
+];
 
 pub fn approved_feed_for_pair(pair: AssetPair) -> [u8; 32] {
     match pair {
@@ -256,47 +260,55 @@ pub mod proofline {
             ProoflineError::AuthorityMismatch
         );
 
-        let verified_quote = QuoteVerifier::new()
-            .queue(&ctx.accounts.queue)
-            .slothash_sysvar(&ctx.accounts.slothashes)
-            .ix_sysvar(&ctx.accounts.instructions)
-            .clock_slot(get_slot(clock))
-            .max_age(rule.max_age_slots as u64)
-            .verify_account(&ctx.accounts.quote_account)
+        let max_age_secs = ((rule.max_age_slots as u64) * 2).max(180);
+        let price_update = &ctx.accounts.price_update;
+        let pyth_price = price_update
+            .get_price_no_older_than(clock, max_age_secs, &rule.feed_id)
             .map_err(|_| error!(ProoflineError::InvalidOracleQuote))?;
+        require!(pyth_price.price > 0, ProoflineError::InvalidOracleValue);
 
-        let feeds = verified_quote.feeds();
-        require!(feeds.len() == 1, ProoflineError::OracleFeedMismatch);
-        let feed = &feeds[0];
-        require!(feed.feed_id() == &rule.feed_id, ProoflineError::OracleFeedMismatch);
+        let exp_diff = 8i32
+            .checked_add(pyth_price.exponent)
+            .ok_or(ProoflineError::InvalidOracleValue)?;
+        let observed_value_e8: i128 = if exp_diff >= 0 {
+            let factor = 10i128
+                .checked_pow(exp_diff as u32)
+                .ok_or(ProoflineError::InvalidOracleValue)?;
+            (pyth_price.price as i128)
+                .checked_mul(factor)
+                .ok_or(ProoflineError::InvalidOracleValue)?
+        } else {
+            let factor = 10i128
+                .checked_pow((-exp_diff) as u32)
+                .ok_or(ProoflineError::InvalidOracleValue)?;
+            (pyth_price.price as i128) / factor
+        };
         require!(
-            feed.min_oracle_samples() >= rule.min_feed_samples,
-            ProoflineError::InsufficientFeedSamples
+            observed_value_e8 > 0 && observed_value_e8 <= u64::MAX as i128,
+            ProoflineError::InvalidOracleValue
         );
-        let raw_value = feed.feed_value();
-        require!(raw_value > 0, ProoflineError::InvalidOracleValue);
 
-        let threshold_e18 = (rule.threshold_e8 as i128)
-            .checked_mul(USDC_E8_TO_SWITCHBOARD_E18)
-            .ok_or(ProoflineError::InvalidThreshold)?;
-        let yes_wins = evaluate_comparison(raw_value, threshold_e18, rule.comparison);
+        let yes_wins = evaluate_comparison(
+            observed_value_e8,
+            rule.threshold_e8 as i128,
+            rule.comparison,
+        );
 
-        let signed_slot = ctx.accounts.quote_account.slot;
-        require!(signed_slot >= rule.target_slot, ProoflineError::QuoteBeforeTarget);
-        require!(signed_slot <= rule.max_settlement_slot, ProoflineError::QuoteAfterWindow);
+        let publish_time = pyth_price.publish_time;
+        require!(publish_time >= rule.market_end_ts, ProoflineError::QuoteBeforeTarget);
+        require!(publish_time <= clock.unix_timestamp, ProoflineError::QuoteFromFuture);
+
+        let signed_slot = price_update.posted_slot;
         require!(signed_slot <= clock.slot, ProoflineError::QuoteFromFuture);
 
         // Enforce tight primary window while still allowing fallback if missed.
         let primary_end = rule.target_slot.saturating_add(PRIMARY_WINDOW_SLOTS);
         if clock.slot <= primary_end {
-            require!(signed_slot <= primary_end, ProoflineError::QuoteAfterWindow);
+            require!(
+                publish_time <= rule.market_end_ts.saturating_add(90),
+                ProoflineError::QuoteAfterWindow
+            );
         }
-
-        let observed_value_e8 = raw_value / USDC_E8_TO_SWITCHBOARD_E18;
-        require!(
-            observed_value_e8 > 0 && observed_value_e8 <= u64::MAX as i128,
-            ProoflineError::InvalidOracleValue
-        );
 
         let side_byte = if yes_wins { 0u8 } else { 1u8 };
         let resolve_ix = build_predict_resolve_market_ix(
@@ -452,12 +464,7 @@ pub struct SettleMarket<'info> {
     /// CHECK: Exact executable PREDICT program is checked in handler.
     #[account(address = PREDICT_PROGRAM_ID, executable)]
     pub predict_program: UncheckedAccount<'info>,
-    #[account(address = default_queue())]
-    pub queue: AccountLoader<'info, QueueAccountData>,
-    #[account(address = quote_account.canonical_key(&default_queue()))]
-    pub quote_account: Box<Account<'info, SwitchboardQuote>>,
-    pub slothashes: Sysvar<'info, SlotHashes>,
-    pub instructions: Sysvar<'info, Instructions>,
+    pub price_update: Account<'info, PriceUpdateV2>,
     pub clock: Sysvar<'info, Clock>,
     pub system_program: Program<'info, System>,
 }
@@ -681,9 +688,8 @@ mod tests {
     }
 
     #[test]
-    fn threshold_e8_to_e18_conversion_does_not_overflow_for_realistic_prices() {
+    fn threshold_e8_fits_in_i128_and_u64() {
         let threshold_e8: u64 = 1_000_000 * 100_000_000; // $1,000,000.00
-        let threshold_e18 = (threshold_e8 as i128).checked_mul(USDC_E8_TO_SWITCHBOARD_E18);
-        assert!(threshold_e18.is_some());
+        assert!(i128::from(threshold_e8) > 0);
     }
 }

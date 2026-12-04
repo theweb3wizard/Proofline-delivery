@@ -3,9 +3,9 @@
  * Autonomous Proofline Settlement Keeper
  *
  * Polls Proofline ResolutionRule accounts on Solana devnet, finds any market
- * that has passed its expiry + target_slot, fetches Switchboard's managed
- * quote update instructions, and submits `settle_market` to earn the
- * 0.01 SOL permissionless settler bounty.
+ * that has passed its expiry + target_slot, and submits `settle_market`
+ * against the live Pyth `PriceUpdateV2` account to earn the 0.01 SOL
+ * permissionless settler bounty.
  *
  * Usage:
  *   PROOFLINE_PROGRAM_ID=<id> KEEPER_KEYPAIR_PATH=~/.config/solana/id.json node scripts/keeper.mjs
@@ -20,14 +20,10 @@ const {
   Keypair,
   PublicKey,
   SYSVAR_CLOCK_PUBKEY,
-  SYSVAR_INSTRUCTIONS_PUBKEY,
-  SYSVAR_SLOT_HASHES_PUBKEY,
   SystemProgram,
   Transaction,
   TransactionInstruction,
 } = require("@solana/web3.js");
-const sb = require("@switchboard-xyz/on-demand");
-const { CrossbarClient } = require("@switchboard-xyz/common");
 
 const RPC_URL = process.env.SOLANA_RPC_URL || "https://api.devnet.solana.com";
 const PROOFLINE_PROGRAM_ID = new PublicKey(
@@ -38,6 +34,18 @@ const PREDICT_PROGRAM_ID = new PublicKey(
 );
 const KEYPAIR_PATH =
   process.env.KEEPER_KEYPAIR_PATH || `${process.env.HOME || process.env.USERPROFILE}/.config/solana/id.json`;
+
+const PYTH_FEED_ACCOUNTS = {
+  "0xef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d": new PublicKey(
+    "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+  ),
+  "0xe62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43": new PublicKey(
+    "4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo",
+  ),
+  "0xff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace": new PublicKey(
+    "4Ruku1Seg5iaUQT9pQmbfR9RB1r4iYWmiZhrh9A2idwo",
+  ),
+};
 
 const RESOLUTION_RULE_LEN = 241;
 const SETTLE_DISCRIMINATOR = Buffer.from([193, 153, 95, 216, 166, 6, 144, 217]);
@@ -111,31 +119,14 @@ async function runOnce(connection, payer) {
     return;
   }
 
-  const crossbar = CrossbarClient.default();
-  const walletShim = {
-    publicKey: payer.publicKey,
-    async signTransaction(tx) {
-      tx.partialSign(payer);
-      return tx;
-    },
-    async signAllTransactions(txs) {
-      txs.forEach((tx) => tx.partialSign(payer));
-      return txs;
-    },
-  };
-  const anchorProgram = await sb.AnchorUtils.loadProgramFromConnection(connection, walletShim);
-  const queue = await sb.Queue.loadDefault(anchorProgram);
-
   for (const rule of due) {
     try {
-      console.log(`Settling market #${rule.marketId} (${rule.market.toBase58()})...`);
-      const [quoteAccount] = sb.OracleQuote.getCanonicalPubkey(queue.pubkey, [rule.feedId]);
-      const updateIxs = await queue.fetchManagedUpdateIxs(crossbar, [rule.feedId], {
-        numSignatures: 3,
-        variableOverrides: {},
-        payer: payer.publicKey,
-      });
-
+      const priceUpdate = PYTH_FEED_ACCOUNTS[rule.feedId];
+      if (!priceUpdate) {
+        console.warn(`  Skipping market #${rule.marketId}: unsupported feed ${rule.feedId}`);
+        continue;
+      }
+      console.log(`Settling market #${rule.marketId} (${rule.market.toBase58()}) via Pyth ${priceUpdate.toBase58()}...`);
       const marketAuthority = deriveMarketAuthority(rule.marketId);
       const settleIx = new TransactionInstruction({
         programId: PROOFLINE_PROGRAM_ID,
@@ -146,17 +137,14 @@ async function runOnce(connection, payer) {
           { pubkey: rule.creator, isSigner: false, isWritable: true },
           { pubkey: marketAuthority, isSigner: false, isWritable: true },
           { pubkey: PREDICT_PROGRAM_ID, isSigner: false, isWritable: false },
-          { pubkey: queue.pubkey, isSigner: false, isWritable: false },
-          { pubkey: quoteAccount, isSigner: false, isWritable: false },
-          { pubkey: SYSVAR_SLOT_HASHES_PUBKEY, isSigner: false, isWritable: false },
-          { pubkey: SYSVAR_INSTRUCTIONS_PUBKEY, isSigner: false, isWritable: false },
+          { pubkey: priceUpdate, isSigner: false, isWritable: false },
           { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
           { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
         ],
         data: SETTLE_DISCRIMINATOR,
       });
 
-      const tx = new Transaction().add(...updateIxs, settleIx);
+      const tx = new Transaction().add(settleIx);
       const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
       tx.recentBlockhash = blockhash;
       tx.feePayer = payer.publicKey;

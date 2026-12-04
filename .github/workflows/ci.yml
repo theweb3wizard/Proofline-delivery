@@ -106,7 +106,7 @@ jobs:
 
       - name: Build sBPFv3 binary for Devnet (SIMD-0500)
         working-directory: onchain
-        run: cargo build-sbf
+        run: cargo build-sbf --arch v3 --tools-version v1.52
 
       - name: Upload compiled program & IDL artifacts
         uses: actions/upload-artifact@v4

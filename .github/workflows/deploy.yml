@@ -58,7 +58,7 @@ jobs:
       - name: Build, Test & Deploy Anchor Program
         working-directory: onchain
         run: |
-          anchor build -- --tools-version v1.54
+          anchor build -- --tools-version v1.51.1
           cargo test -p proofline
           anchor deploy --provider.cluster devnet
 

@@ -22,9 +22,11 @@ anchor-lang = "0.31.1"
 anchor-spl = { version = "0.31.1", features = ["token"] }
 switchboard-on-demand = { version = "0.13.0", features = ["anchor", "devnet"] }
 bytemuck = "1.14"
-# Pin these to avoid constant_time_eq v0.4.2 which requires edition2024 in Solana's toolchain
+# Pin these to avoid edition2024 crates in Solana SBF's Cargo 1.84 toolchain
 blake3 = "=1.8.2"
 constant_time_eq = "=0.3.1"
+zeroize = "=1.8.1"
+cpufeatures = "=0.2.17"
 
 [dev-dependencies]
 litesvm = "=0.6.1"

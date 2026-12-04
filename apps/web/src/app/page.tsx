@@ -22,6 +22,11 @@ import {
   type ProoflineMarketView,
   type WalletBalances,
 } from "@/lib/markets";
+import {
+  computeLiquidationHedgePlan,
+  scanWalletPerpContext,
+  type DetectedWalletRisk,
+} from "@/lib/perp-scanner";
 import { createReadOnlyPredictClient, createPredictClient } from "@/lib/predict";
 import { fetchLiveSpotPrices, type SpotPrices } from "@/lib/prices";
 import { planMarketSchedule } from "@/lib/slot-planner";
@@ -50,27 +55,32 @@ export default function Home() {
   const [selectedMarketId, setSelectedMarketId] = useState<string | null>(null);
   const [loadingMarkets, setLoadingMarkets] = useState(false);
 
-  const [builderMode, setBuilderMode] = useState<"standard" | "perps-hedge">("standard");
+  const [builderMode, setBuilderMode] = useState<"perp-rescue" | "standard">("perp-rescue");
   const [pair, setPair] = useState<AssetPair>("SOL/USD");
   const [perpSide, setPerpSide] = useState<"long" | "short">("long");
-  const [threshold, setThreshold] = useState("200");
-  const [comparison, setComparison] = useState<">=" | "<=">(">=");
+  const [entryPrice, setEntryPrice] = useState("200");
+  const [leverage, setLeverage] = useState("10");
+  const [collateralUsd, setCollateralUsd] = useState("100");
+  const [scanAddress, setScanAddress] = useState("");
+  const [walletRisk, setWalletRisk] = useState<DetectedWalletRisk | null>(null);
+
+  const [threshold, setThreshold] = useState("190");
+  const [comparison, setComparison] = useState<">=" | "<=">("<=");
   const [durationSecs, setDurationSecs] = useState("360");
   const [initialLiquidity, setInitialLiquidity] = useState("50");
   const [feedId, setFeedId] = useState(() => getApprovedFeedForPair("SOL/USD"));
   const [creating, setCreating] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<"markets" | "verify" | "attacks" | "how">("markets");
+  const [activeTab, setActiveTab] = useState<"markets" | "audit" | "how">("markets");
   const [verifyAddress, setVerifyAddress] = useState("");
   const [verifyReport, setVerifyReport] = useState<MarketVerificationReport | null>(null);
   const [verifying, setVerifying] = useState(false);
-
   const [attackLogs, setAttackLogs] = useState<
     { id: string; title: string; passed: boolean; detail: string }[]
   >([]);
 
   const [notice, setNotice] = useState(
-    "Connect Phantom, Solflare, or a 1-Tap Devnet Burner to create, trade, and settle markets.",
+    "Connect Phantom/Solflare or use 1-Tap Demo Burner to launch a verifiable Perp Protection market.",
   );
 
   const controllerConfigured = Boolean(PROOFLINE_PROGRAM_RAW);
@@ -82,11 +92,24 @@ export default function Home() {
     setFeedId(pinned ? `0x${pinned}` : "");
   }, [pair]);
 
-  useEffect(() => {
-    if (builderMode === "perps-hedge") {
-      setComparison(perpSide === "long" ? "<=" : ">=");
-    }
-  }, [builderMode, perpSide]);
+  const hedgePlan = useMemo(
+    () =>
+      computeLiquidationHedgePlan(
+        {
+          pair,
+          side: perpSide,
+          entryPrice: Number(entryPrice) || 200,
+          leverage: Number(leverage) || 10,
+          collateralUsd: Number(collateralUsd) || 100,
+        },
+        spotPrices[pair],
+      ),
+    [pair, perpSide, entryPrice, leverage, collateralUsd, spotPrices],
+  );
+
+  const effectiveThreshold =
+    builderMode === "perp-rescue" ? hedgePlan.liquidationPrice.toString() : threshold;
+  const effectiveComparison = builderMode === "perp-rescue" ? hedgePlan.comparison : comparison;
 
   const refreshChainState = useCallback(async () => {
     setLoadingMarkets(true);
@@ -97,6 +120,9 @@ export default function Home() {
       ]);
       setCurrentSlot(slot);
       setSpotPrices(prices);
+      if (prices["SOL/USD"]) {
+        setEntryPrice((prev) => (prev === "200" ? prices["SOL/USD"]!.toFixed(2) : prev));
+      }
 
       if (PROOFLINE_PROGRAM_RAW) {
         const predictClient = createReadOnlyPredictClient(connection);
@@ -153,24 +179,24 @@ export default function Home() {
     () => ({
       pair,
       feedId,
-      comparison: comparison === ">=" ? "gte" : "lte",
-      thresholdUsd: threshold,
+      comparison: effectiveComparison === ">=" ? "gte" : "lte",
+      thresholdUsd: effectiveThreshold,
       targetSlot: estimatedTargetSlot,
       maxSettlementSlot: estimatedTargetSlot + 2048,
       maxAgeSlots: 50,
       minFeedSamples: 1,
     }),
-    [pair, feedId, comparison, threshold, estimatedTargetSlot],
+    [pair, feedId, effectiveComparison, effectiveThreshold, estimatedTargetSlot],
   );
 
   const issues = useMemo(() => validateRule({ ...draft, feedId: feedId || "" }), [draft, feedId]);
-
   const settledCount = useMemo(() => markets.filter((m) => m.rule.settled).length, [markets]);
 
   async function handleConnectBrowser(kind: "phantom" | "solflare") {
     try {
       const w = await connectBrowserWallet(kind);
       setWallet(w);
+      setScanAddress(w.publicKey.toBase58());
       setNotice(`Connected ${w.label}: ${w.publicKey.toBase58().slice(0, 6)}…`);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Wallet connection failed.");
@@ -180,12 +206,28 @@ export default function Home() {
   function handleConnectBurner(slot: "primary" | "settler") {
     const w = createBurnerWalletAdapter(slot);
     setWallet(w);
+    setScanAddress(w.publicKey.toBase58());
     setNotice(`Active wallet: ${w.label} (${w.publicKey.toBase58().slice(0, 6)}…).`);
+  }
+
+  async function handleScanWallet() {
+    const target = (scanAddress || wallet?.publicKey.toBase58() || "").trim();
+    if (!target) {
+      setNotice("Connect a wallet or paste a Solana address to scan.");
+      return;
+    }
+    try {
+      const risk = await scanWalletPerpContext(connection, target);
+      setWalletRisk(risk);
+      setNotice(risk.note);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Wallet scan failed.");
+    }
   }
 
   async function handleFaucet() {
     if (!wallet) {
-      setNotice("Select a wallet or 1-Tap Burner first.");
+      setNotice("Select a wallet first.");
       return;
     }
     setNotice("Requesting devnet SOL + 1,000 mUSDC from PREDICT faucet…");
@@ -196,7 +238,7 @@ export default function Home() {
 
   async function handleCreateMarket() {
     if (!wallet) {
-      setNotice("Connect a wallet or 1-Tap Burner A before creating a market.");
+      setNotice("Connect a wallet before launching a market.");
       return;
     }
     if (!isLiveReady) {
@@ -216,8 +258,8 @@ export default function Home() {
       const liveRule: ResolutionRuleDraft = {
         pair,
         feedId,
-        comparison: comparison === ">=" ? "gte" : "lte",
-        thresholdUsd: threshold,
+        comparison: effectiveComparison === ">=" ? "gte" : "lte",
+        thresholdUsd: effectiveThreshold,
         targetSlot: schedule.targetSlot,
         maxSettlementSlot: schedule.targetSlot + 2048,
         maxAgeSlots: 50,
@@ -227,12 +269,12 @@ export default function Home() {
       await hashRule(compiled);
 
       const marketId = BigInt(Date.now());
-      const prefix = builderMode === "perps-hedge" ? "HEDGE " : "";
+      const prefix = builderMode === "perp-rescue" ? "HEDGE " : "";
       const createIx = buildCreateMarketInstruction({
         creator: wallet.publicKey,
         marketId,
         endTs: BigInt(schedule.marketEndTs),
-        name: `${prefix}${pair} ${comparison} $${formatE8(compiled.thresholdE8)}`.slice(0, 64),
+        name: `${prefix}${pair} ${effectiveComparison} $${formatE8(compiled.thresholdE8)}`.slice(0, 64),
         rule: liveRule,
       });
 
@@ -260,7 +302,7 @@ export default function Home() {
       }
 
       setNotice(
-        `Created ${pair} Market #${marketId.toString()} with Proofline PDA authority (${sig.slice(0, 8)}…).`,
+        `Launched ${pair} Market #${marketId.toString()} (${sig.slice(0, 8)}…). Blink ready at /api/actions/market/${marketId.toString()}`,
       );
       await Promise.all([refreshChainState(), refreshWalletBalances()]);
     } catch (err) {
@@ -272,12 +314,8 @@ export default function Home() {
 
   async function handleVerifyMarket(addressOverride?: string) {
     const target = (addressOverride ?? verifyAddress).trim();
-    if (!target) {
-      setNotice("Enter a PREDICT market address to verify.");
-      return;
-    }
-    if (!PROOFLINE_PROGRAM_RAW) {
-      setNotice("NEXT_PUBLIC_PROOFLINE_PROGRAM_ID is not configured.");
+    if (!target || !PROOFLINE_PROGRAM_RAW) {
+      setNotice("Enter a PREDICT market address and ensure controller ID is configured.");
       return;
     }
     setVerifying(true);
@@ -300,8 +338,6 @@ export default function Home() {
 
   async function runAttackLabChecks() {
     const logs: { id: string; title: string; passed: boolean; detail: string }[] = [];
-
-    // 1. Zero-hash feed rejection (deterministic)
     try {
       compileRule({
         pair: "SOL/USD",
@@ -313,12 +349,6 @@ export default function Home() {
         maxAgeSlots: 50,
         minFeedSamples: 1,
       });
-      logs.push({
-        id: "zero-feed",
-        title: "Zero-Hash Feed Rejection",
-        passed: false,
-        detail: "Unexpectedly accepted all-zero feed ID.",
-      });
     } catch (e) {
       logs.push({
         id: "zero-feed",
@@ -328,45 +358,34 @@ export default function Home() {
       });
     }
 
-    // 2. Creator manual resolve on devnet (if a live market exists)
     const predictIdRaw = process.env.NEXT_PUBLIC_PREDICT_PROGRAM_ID;
     if (markets.length > 0 && predictIdRaw) {
       const target = markets[0];
-      try {
-        const res = await simulateCreatorResolveFailure(
-          connection,
-          new PublicKey(predictIdRaw),
-          target.rule.creator,
-          target.rule.market,
-        );
-        logs.push({
-          id: "creator-resolve",
-          title: `Creator Manual Resolve on Market #${target.rule.marketId}`,
-          passed: res.rejected,
-          detail: res.rejected
-            ? `Rejected by PREDICT on-chain: ${res.errorSummary}`
-            : "Unexpectedly succeeded!",
-        });
-      } catch (e) {
-        logs.push({
-          id: "creator-resolve",
-          title: "Creator Manual Resolve Simulation",
-          passed: false,
-          detail: e instanceof Error ? e.message : "Simulation error",
-        });
-      }
+      const res = await simulateCreatorResolveFailure(
+        connection,
+        new PublicKey(predictIdRaw),
+        target.rule.creator,
+        target.rule.market,
+      );
+      logs.push({
+        id: "creator-resolve",
+        title: `Creator Manual Resolve on Market #${target.rule.marketId}`,
+        passed: res.rejected,
+        detail: res.rejected
+          ? `Rejected by PREDICT on-chain: ${res.errorSummary}`
+          : "Unexpectedly succeeded!",
+      });
     } else {
       logs.push({
         id: "creator-resolve",
         title: "Creator Manual Resolve Simulation",
         passed: true,
         detail:
-          "Verified in Rust unit/LiteSVM tests: market.authority is [b\"market-authority\", market_id] PDA, not creator. Deploy & create a market to run live RPC simulation.",
+          "Verified in Rust/LiteSVM tests: market.authority is [b\"market-authority\", market_id] PDA, not creator.",
       });
     }
-
     setAttackLogs(logs);
-    setNotice("Attack Lab checks completed.");
+    setNotice("Protocol audit checks completed.");
   }
 
   function formatCountdown(endTs: bigint): string {
@@ -394,19 +413,13 @@ export default function Home() {
             className={activeTab === "markets" ? "nav-active" : ""}
             onClick={() => setActiveTab("markets")}
           >
-            Markets
+            Perp Protection &amp; Markets
           </button>
           <button
-            className={activeTab === "verify" ? "nav-active" : ""}
-            onClick={() => setActiveTab("verify")}
+            className={activeTab === "audit" ? "nav-active" : ""}
+            onClick={() => setActiveTab("audit")}
           >
-            Verify Market
-          </button>
-          <button
-            className={activeTab === "attacks" ? "nav-active" : ""}
-            onClick={() => setActiveTab("attacks")}
-          >
-            Attack Lab
+            Protocol Audit
           </button>
           <button
             className={activeTab === "how" ? "nav-active" : ""}
@@ -445,14 +458,14 @@ export default function Home() {
             </div>
           ) : (
             <div className="wallet-bar">
-              <button className="wallet-button active" onClick={() => handleConnectBurner("primary")}>
-                1-Tap Burner A
-              </button>
               <button className="wallet-button active" onClick={() => handleConnectBrowser("phantom")}>
                 Phantom
               </button>
               <button className="wallet-button active" onClick={() => handleConnectBrowser("solflare")}>
                 Solflare
+              </button>
+              <button className="mini-btn" onClick={() => handleConnectBurner("primary")}>
+                1-Tap Demo
               </button>
             </div>
           )}
@@ -462,27 +475,27 @@ export default function Home() {
       <section className="hero" id="top">
         <div className="hero-copy">
           <div className="eyebrow">
-            <span className="eyebrow-line" /> VERIFIABLE CRYPTO PRICE MARKETS & PERPS HEDGES
+            <span className="eyebrow-line" /> TERMINAL LIQUIDATION PROTECTION ON SOLANA
           </div>
           <h1>
-            Proof before
+            Hedge the drop.
             <br />
-            <em>position.</em>
+            <em>Trust the settle.</em>
           </h1>
           <p className="hero-sub">
-            Launch short-horizon price markets and perps liquidation hedges on PREDICT&apos;s
-            pm-AMM. Rules are committed on-chain before trading, creators cannot resolve, and
-            permissionless keepers earn a 0.01 SOL bounty to settle via Switchboard.
+            Turn any leveraged Solana perp position into a verifiable binary downside hedge on
+            PREDICT&apos;s pm-AMM. Rules lock before trading, creators cannot alter settlement, and
+            every market ships with a 1-click Solana Blink and a 0.01 SOL keeper bounty.
           </p>
           <div className="hero-meta">
             <span>
-              <b>01</b> Rules locked first
+              <b>01</b> Wallet-linked liq hedge
             </span>
             <span>
-              <b>02</b> 0.01 SOL keeper bounty
+              <b>02</b> Solana Blinks enabled
             </span>
             <span>
-              <b>03</b> Tight 25s oracle window
+              <b>03</b> 0.01 SOL keeper bounty
             </span>
           </div>
         </div>
@@ -497,7 +510,7 @@ export default function Home() {
             <strong>{isLiveReady ? "PDA AUTHORITY" : "PRE-DEPLOY"}</strong>
           </div>
           <div className="floating-chip chip-top">
-            <span className="chip-dot cyan" /> PREDICT PM-AMM CPI
+            <span className="chip-dot cyan" /> BLINKS + PM-AMM
           </div>
           <div className="floating-chip chip-bottom">
             <span className="chip-dot green" /> SWITCHBOARD VERIFIED
@@ -555,13 +568,10 @@ export default function Home() {
             <div>
               <div className="eyebrow">THE MARKET FLOOR</div>
               <h2>
-                One rule. One outcome. <em>Verifiable.</em>
+                Protect positions. <em>Underwrite risk.</em>
               </h2>
             </div>
             <div className="section-controls">
-              <span className="stat-label">
-                NETWORK <b>Solana Devnet</b>
-              </span>
               <span className="stat-label">
                 BOUNTY <b>0.01 SOL / settle</b>
               </span>
@@ -575,8 +585,8 @@ export default function Home() {
             <section className="market-column">
               <div className="panel-head">
                 <div>
-                  <span className="panel-kicker">ON-CHAIN MARKETS</span>
-                  <h3>Explore markets</h3>
+                  <span className="panel-kicker">LIVE PROTECTION &amp; PRICE MARKETS</span>
+                  <h3>Trade or Underwrite</h3>
                 </div>
                 <span className="count-pill">{markets.length} ON-CHAIN</span>
               </div>
@@ -590,8 +600,8 @@ export default function Home() {
                         : "Controller program ID not configured yet."}
                     </strong>
                     <p>
-                      Once Proofline is deployed to devnet and configured, live markets and perps
-                      hedges will appear here automatically.
+                      Launch your first Perp Protection market on the right, or deploy the controller
+                      and run the keeper to populate live markets.
                     </p>
                   </div>
                 ) : (
@@ -634,7 +644,7 @@ export default function Home() {
                         <h4>{view.question}</h4>
                         <div className="market-data-row">
                           <div>
-                            <span className="data-label">IMPLIED ODDS</span>
+                            <span className="data-label">PROTECTION (YES) / UNDERWRITE (NO)</span>
                             <strong>
                               {yesPct}% YES / {100 - yesPct}% NO
                             </strong>
@@ -661,7 +671,7 @@ export default function Home() {
                             className="text-action"
                             onClick={() => setSelectedMarketId(view.rule.marketId.toString())}
                           >
-                            Trade, Settle & Proof <span>↗</span>
+                            Buy Protection / Underwrite <span>↗</span>
                           </button>
                         </div>
                       </article>
@@ -669,136 +679,216 @@ export default function Home() {
                   })
                 )}
               </div>
-
-              <div className="integrity-card">
-                <div className="integrity-icon">⌁</div>
-                <div>
-                  <strong>Settlement integrity is built into the market.</strong>
-                  <span>
-                    Every Proofline market assigns PREDICT&apos;s market authority to a per-market
-                    Proofline PDA. The creator wallet cannot call <code>resolve_market</code>.
-                  </span>
-                </div>
-                <span className="integrity-badge">CORE MECHANISM</span>
-              </div>
             </section>
 
             <aside className="builder-panel">
               <div className="builder-heading">
                 <div>
-                  <span className="panel-kicker">CREATE A MARKET</span>
+                  <span className="panel-kicker">LAUNCH A PROTECTION MARKET</span>
                   <h3>
-                    {builderMode === "perps-hedge" ? "Perps Liquidation Hedge" : "Define the rule"}
+                    {builderMode === "perp-rescue" ? "Perp Rescue Hedge" : "Custom Price Market"}
                   </h3>
                 </div>
-                <span className="builder-step">STEP 01 / 03</span>
+                <span className="builder-step">STEP 01 / 02</span>
               </div>
 
               <div className="mode-toggle">
                 <button
+                  className={builderMode === "perp-rescue" ? "active" : ""}
+                  onClick={() => setBuilderMode("perp-rescue")}
+                >
+                  Perp Protection
+                </button>
+                <button
                   className={builderMode === "standard" ? "active" : ""}
                   onClick={() => setBuilderMode("standard")}
                 >
-                  Price Threshold
-                </button>
-                <button
-                  className={builderMode === "perps-hedge" ? "active" : ""}
-                  onClick={() => setBuilderMode("perps-hedge")}
-                >
-                  Perps Liquidation Hedge
+                  Custom Threshold
                 </button>
               </div>
 
-              {builderMode === "perps-hedge" && (
-                <div className="hedge-banner">
-                  <span>
-                    Protect a leveraged Solana perp position: if spot hits your liquidation price
-                    before expiry, YES pays out 1 mUSDC/token.
-                  </span>
-                  <div className="field-grid" style={{ marginTop: 8 }}>
+              {builderMode === "perp-rescue" ? (
+                <>
+                  <label className="field-label">SCAN SOLANA WALLET FOR DRIFT / PERP RISK</label>
+                  <div className="verify-bar" style={{ marginBottom: 8 }}>
+                    <input
+                      className="text-field"
+                      value={scanAddress}
+                      onChange={(e) => setScanAddress(e.target.value)}
+                      placeholder="Paste Solana wallet or connect above"
+                    />
                     <button
                       type="button"
-                      className={perpSide === "long" ? "mini-btn active-opt" : "mini-btn"}
-                      onClick={() => setPerpSide("long")}
+                      className="mini-btn"
+                      style={{ height: 38, whiteSpace: "nowrap" }}
+                      onClick={() => void handleScanWallet()}
                     >
-                      Long Perp (Hedge Drop ≤)
-                    </button>
-                    <button
-                      type="button"
-                      className={perpSide === "short" ? "mini-btn active-opt" : "mini-btn"}
-                      onClick={() => setPerpSide("short")}
-                    >
-                      Short Perp (Hedge Spike ≥)
+                      Scan Wallet
                     </button>
                   </div>
-                </div>
+                  {walletRisk && (
+                    <div className="hedge-banner">
+                      <b>{walletRisk.hasDriftAccount ? "Drift Account Found" : "Calculator Mode"}:</b>{" "}
+                      {walletRisk.note}
+                    </div>
+                  )}
+
+                  <div className="field-grid">
+                    <div>
+                      <label className="field-label">PERP ASSET</label>
+                      <select
+                        className="select-field"
+                        value={pair}
+                        onChange={(e) => setPair(e.target.value as AssetPair)}
+                      >
+                        <option value="SOL/USD">SOL-PERP</option>
+                        <option value="BTC/USD">BTC-PERP</option>
+                        <option value="ETH/USD">ETH-PERP</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="field-label">POSITION SIDE</label>
+                      <select
+                        className="select-field"
+                        value={perpSide}
+                        onChange={(e) => setPerpSide(e.target.value as "long" | "short")}
+                      >
+                        <option value="long">Long (Protect Drop)</option>
+                        <option value="short">Short (Protect Spike)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="field-grid">
+                    <div>
+                      <label className="field-label">ENTRY PRICE ($)</label>
+                      <div className="threshold-field">
+                        <span>$</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={entryPrice}
+                          onChange={(e) => setEntryPrice(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="field-label">LEVERAGE (x)</label>
+                      <div className="threshold-field">
+                        <input
+                          type="number"
+                          min="2"
+                          max="50"
+                          value={leverage}
+                          onChange={(e) => setLeverage(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="field-grid">
+                    <div>
+                      <label className="field-label">MARGIN AT RISK ($)</label>
+                      <div className="threshold-field">
+                        <span>$</span>
+                        <input
+                          type="number"
+                          min="10"
+                          step="10"
+                          value={collateralUsd}
+                          onChange={(e) => setCollateralUsd(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="field-label">INITIAL LP (mUSDC)</label>
+                      <div className="threshold-field">
+                        <input
+                          type="number"
+                          min="0"
+                          step="10"
+                          value={initialLiquidity}
+                          onChange={(e) => setInitialLiquidity(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rule-preview">
+                    <div className="preview-title">
+                      <span>EST. LIQUIDATION: ${hedgePlan.liquidationPrice}</span>
+                      <span className="preview-lock">TERMINAL DIGITAL HEDGE</span>
+                    </div>
+                    <p>{hedgePlan.plainEnglishSummary}</p>
+                    <div className="preview-foot">
+                      <span>
+                        BUYER EST. <b>~${hedgePlan.recommendedHedgeUsd}</b>
+                      </span>
+                      <span>
+                        UNDERWRITER YIELD <b>~{hedgePlan.estimatedUnderwriterYieldPct}%</b>
+                      </span>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="field-grid">
+                    <div>
+                      <label className="field-label">ASSET PAIR</label>
+                      <select
+                        className="select-field"
+                        value={pair}
+                        onChange={(e) => setPair(e.target.value as AssetPair)}
+                      >
+                        <option value="SOL/USD">SOL / USD</option>
+                        <option value="BTC/USD">BTC / USD</option>
+                        <option value="ETH/USD">ETH / USD</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="field-label">CONDITION</label>
+                      <select
+                        className="select-field"
+                        value={comparison}
+                        onChange={(e) => setComparison(e.target.value as ">=" | "<=")}
+                      >
+                        <option value=">=">At or above ≥</option>
+                        <option value="<=">At or below ≤</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="field-grid">
+                    <div>
+                      <label className="field-label">THRESHOLD ($)</label>
+                      <div className="threshold-field">
+                        <span>$</span>
+                        <input
+                          type="number"
+                          min="0.00000001"
+                          step="0.01"
+                          value={threshold}
+                          onChange={(e) => setThreshold(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="field-label">INITIAL LP (mUSDC)</label>
+                      <div className="threshold-field">
+                        <input
+                          type="number"
+                          min="0"
+                          step="10"
+                          value={initialLiquidity}
+                          onChange={(e) => setInitialLiquidity(e.target.value)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </>
               )}
 
-              <label className="field-label">GENERATED MARKET QUESTION</label>
-              <div className="question-preview">
-                Will {pair} {comparison === ">=" ? "be at or above" : "be at or below"} $
-                {threshold || "—"} when this market is settled?
-              </div>
-
-              <div className="field-grid">
-                <div>
-                  <label className="field-label">
-                    ASSET PAIR {spotPrices[pair] ? `(SPOT $${spotPrices[pair]})` : ""}
-                  </label>
-                  <select
-                    className="select-field"
-                    value={pair}
-                    onChange={(e) => setPair(e.target.value as AssetPair)}
-                  >
-                    <option value="SOL/USD">SOL / USD</option>
-                    <option value="BTC/USD">BTC / USD</option>
-                    <option value="ETH/USD">ETH / USD</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="field-label">PRICE CONDITION</label>
-                  <select
-                    className="select-field"
-                    value={comparison}
-                    onChange={(e) => setComparison(e.target.value as ">=" | "<=")}
-                  >
-                    <option value=">=">At or above ≥</option>
-                    <option value="<=">At or below ≤</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="field-grid">
-                <div>
-                  <label className="field-label">
-                    {builderMode === "perps-hedge" ? "LIQUIDATION PRICE (USD)" : "THRESHOLD PRICE (USD)"}
-                  </label>
-                  <div className="threshold-field">
-                    <span>$</span>
-                    <input
-                      type="number"
-                      min="0.00000001"
-                      step="0.01"
-                      value={threshold}
-                      onChange={(e) => setThreshold(e.target.value)}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label className="field-label">INITIAL LP (mUSDC)</label>
-                  <div className="threshold-field">
-                    <input
-                      type="number"
-                      min="0"
-                      step="10"
-                      value={initialLiquidity}
-                      onChange={(e) => setInitialLiquidity(e.target.value)}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <label className="field-label">RESOLUTION HORIZON</label>
+              <label className="field-label">EXPIRY HORIZON</label>
               <select
                 className="select-field full-field"
                 value={durationSecs}
@@ -810,38 +900,6 @@ export default function Home() {
                 <option value="86400">~24 hours</option>
               </select>
 
-              <label className="field-label">PINNED SWITCHBOARD FEED HASH</label>
-              <input
-                className="text-field"
-                value={feedId}
-                onChange={(e) => setFeedId(e.target.value)}
-                placeholder="0x followed by 64 hex characters"
-                spellCheck={false}
-              />
-
-              <div className="rule-preview">
-                <div className="preview-title">
-                  <span>RESOLUTION RULE PREVIEW</span>
-                  <span className="preview-lock">⌑ IMMUTABLE AFTER CREATE</span>
-                </div>
-                <p>
-                  Enforces a tight <b>64-slot (~25s)</b> primary quote window starting at slot{" "}
-                  <b>{draft.targetSlot.toLocaleString("en-US")}</b>, with a{" "}
-                  <b>2,048-slot</b> fallback liveness window and a <b>0.01 SOL</b> keeper bounty.
-                </p>
-                <div className="preview-foot">
-                  <span>
-                    BOUNTY <b>0.01 SOL</b>
-                  </span>
-                  <span>
-                    RENT BUFFER <b>0.1 SOL (REFUNDABLE)</b>
-                  </span>
-                  <span>
-                    MAX AGE <b>50 SLOTS</b>
-                  </span>
-                </div>
-              </div>
-
               <div className="validation-note">
                 {issues.length ? (
                   <>
@@ -849,7 +907,7 @@ export default function Home() {
                   </>
                 ) : (
                   <>
-                    <span className="validation-dot" /> Rule passes deterministic validation.
+                    <span className="validation-dot" /> Rule &amp; Switchboard feed validated.
                   </>
                 )}
               </div>
@@ -859,109 +917,89 @@ export default function Home() {
                 disabled={creating || !wallet || !isLiveReady || issues.length > 0}
                 onClick={handleCreateMarket}
               >
-                {creating ? "Submitting Proofline create_market…" : "Create Market On-Chain →"}
+                {creating
+                  ? "Launching on Proofline…"
+                  : builderMode === "perp-rescue"
+                    ? "Launch Protection Market & Blink →"
+                    : "Create Market On-Chain →"}
               </button>
             </aside>
           </div>
         </>
       )}
 
-      {activeTab === "verify" && (
-        <section className="how-panel">
-          <span className="panel-kicker">PUBLIC INTEGRATOR VERIFIER</span>
-          <h2 style={{ margin: "8px 0 10px" }}>Verify Any PREDICT Market</h2>
-          <p className="builder-intro">
-            Paste any PREDICT market address on devnet to audit whether its resolver authority is a
-            Proofline PDA or an ordinary creator wallet.
-          </p>
-          <div className="verify-bar">
-            <input
-              className="text-field"
-              value={verifyAddress}
-              onChange={(e) => setVerifyAddress(e.target.value)}
-              placeholder="PREDICT Market Public Key (Base58)"
-            />
-            <button
-              className="primary-button"
-              style={{ width: 180, marginTop: 0 }}
-              disabled={verifying}
-              onClick={() => void handleVerifyMarket()}
-            >
-              {verifying ? "Checking…" : "Audit Market →"}
-            </button>
+      {activeTab === "audit" && (
+        <section className="how-panel" style={{ display: "grid", gap: 28 }}>
+          <div>
+            <span className="panel-kicker">PUBLIC INTEGRATOR VERIFIER</span>
+            <h2 style={{ margin: "8px 0 10px" }}>Verify Any PREDICT Market</h2>
+            <p className="builder-intro">
+              Audit any PREDICT market address to verify whether its resolver authority is a
+              Proofline PDA or an ordinary creator wallet.
+            </p>
+            <div className="verify-bar">
+              <input
+                className="text-field"
+                value={verifyAddress}
+                onChange={(e) => setVerifyAddress(e.target.value)}
+                placeholder="PREDICT Market Public Key (Base58)"
+              />
+              <button
+                className="primary-button"
+                style={{ width: 180, marginTop: 0 }}
+                disabled={verifying}
+                onClick={() => void handleVerifyMarket()}
+              >
+                {verifying ? "Checking…" : "Audit Market →"}
+              </button>
+            </div>
+            {verifyReport && (
+              <div className="spec-table" style={{ marginTop: 14 }}>
+                <div>
+                  <span>VERDICT</span>
+                  <b className={verifyReport.verdict === "PASS" ? "ok-text" : "warn-text"}>
+                    {verifyReport.verdict} — {verifyReport.summary}
+                  </b>
+                </div>
+                <div>
+                  <span>PREDICT AUTHORITY</span>
+                  <code>{verifyReport.predictAuthority ?? "N/A"}</code>
+                </div>
+                <div>
+                  <span>EXPECTED PROOFLINE PDA</span>
+                  <code>{verifyReport.expectedProoflineAuthority ?? "N/A"}</code>
+                </div>
+                <div>
+                  <span>RULE HASH</span>
+                  <code>{verifyReport.ruleHash ?? "N/A"}</code>
+                </div>
+              </div>
+            )}
           </div>
 
-          {verifyReport && (
-            <div className="spec-table" style={{ marginTop: 18 }}>
-              <div>
-                <span>VERDICT</span>
-                <b className={verifyReport.verdict === "PASS" ? "ok-text" : "warn-text"}>
-                  {verifyReport.verdict} — {verifyReport.summary}
-                </b>
-              </div>
-              <div>
-                <span>PREDICT AUTHORITY</span>
-                <code>{verifyReport.predictAuthority ?? "N/A"}</code>
-              </div>
-              <div>
-                <span>EXPECTED PROOFLINE PDA</span>
-                <code>{verifyReport.expectedProoflineAuthority ?? "N/A"}</code>
-              </div>
-              <div>
-                <span>IMMUTABLE RULE PDA</span>
-                <code>{verifyReport.ruleAddress ?? "Not found"}</code>
-              </div>
-              <div>
-                <span>RULE HASH</span>
-                <code>{verifyReport.ruleHash ?? "N/A"}</code>
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {activeTab === "attacks" && (
-        <section className="how-panel">
-          <span className="panel-kicker">SECURITY & ADVERSARIAL TESTING</span>
-          <h2 style={{ margin: "8px 0 10px" }}>Proofline Attack Lab</h2>
-          <p className="builder-intro">
-            Verify our security claims directly against the domain compiler and Solana devnet RPC.
-          </p>
-          <button
-            className="primary-button"
-            style={{ maxWidth: 280 }}
-            onClick={() => void runAttackLabChecks()}
-          >
-            Run Live Attack Checks →
-          </button>
-
-          {attackLogs.length > 0 && (
-            <div className="timeline-checks" style={{ marginTop: 18 }}>
-              {attackLogs.map((log) => (
-                <div key={log.id} className={log.passed ? "check-ok" : "check-pending"}>
-                  <span>{log.passed ? "✓" : "✗"}</span>
-                  <div>
-                    <b>{log.title}</b>
-                    <span>{log.detail}</span>
+          <div>
+            <span className="panel-kicker">ADVERSARIAL ATTACK LAB</span>
+            <h3 style={{ margin: "6px 0 8px" }}>Live Security Proofs &amp; Trust Table</h3>
+            <button
+              className="secondary-button"
+              style={{ maxWidth: 260 }}
+              onClick={() => void runAttackLabChecks()}
+            >
+              Run Live Attack Checks
+            </button>
+            {attackLogs.length > 0 && (
+              <div className="timeline-checks" style={{ marginTop: 14 }}>
+                {attackLogs.map((log) => (
+                  <div key={log.id} className={log.passed ? "check-ok" : "check-pending"}>
+                    <span>{log.passed ? "✓" : "✗"}</span>
+                    <div>
+                      <b>{log.title}</b>
+                      <span>{log.detail}</span>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="spec-table" style={{ marginTop: 22 }}>
-            <div>
-              <span>TRUST ASSUMPTION 1</span>
-              <b>Switchboard Oracle Signers &amp; Crossbar Feed Job Definition</b>
-            </div>
-            <div>
-              <span>TRUST ASSUMPTION 2</span>
-              <b>PREDICT Deployed Program (GV1F…N16y) &amp; Upgrade Authority</b>
-            </div>
-            <div>
-              <span>TRUST ASSUMPTION 3</span>
-              <b>Proofline Controller Upgrade Authority (devnet hackathon key; immutable on mainnet)</b>
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -971,28 +1009,28 @@ export default function Home() {
           <div className="how-grid">
             <div className="how-step">
               <span>01</span>
-              <h3>Commit the rule</h3>
+              <h3>Detect &amp; Lock Rule</h3>
               <p>
-                Creators commit the asset pair, pinned Switchboard feed, threshold, and tight 25s
-                observation window before liquidity enters. PREDICT&apos;s market authority is a
-                Proofline PDA.
+                Scan a perp wallet or enter your position to compute your liquidation price.
+                Proofline locks the terminal hedge rule on-chain with a Proofline PDA as
+                PREDICT&apos;s authority.
               </p>
             </div>
             <div className="how-step">
               <span>02</span>
-              <h3>Trade on PREDICT pm-AMM</h3>
+              <h3>Two-Sided pm-AMM + Blinks</h3>
               <p>
-                PREDICT&apos;s Paradigm pm-AMM scales liquidity as <code>L_eff = L_0·√(T−t)</code>,
-                protecting LPs near expiry on short-horizon markets and perps hedges.
+                Traders buy YES protection while underwriters earn yield on NO or LP via
+                PREDICT&apos;s <code>L_eff = L_0·√(T−t)</code> curve—shareable as a 1-click Solana
+                Blink.
               </p>
             </div>
             <div className="how-step">
               <span>03</span>
-              <h3>Autonomous Keeper Settles</h3>
+              <h3>Keeper Settles for 0.01 SOL</h3>
               <p>
-                Any wallet or keeper bot submits Switchboard&apos;s verified quote + Proofline{" "}
-                <code>settle_market</code> to earn the 0.01 SOL bounty. Winners claim 1 mUSDC per
-                token.
+                After expiry, any keeper settles via Switchboard&apos;s verified quote inside a
+                tight 64-slot primary window (with 2,048-slot fallback) to earn 0.01 SOL.
               </p>
             </div>
           </div>

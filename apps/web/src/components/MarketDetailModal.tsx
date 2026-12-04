@@ -216,9 +216,21 @@ export function MarketDetailModal({
             </span>
             <h3>{view.question}</h3>
           </div>
-          <button className="close-button" onClick={onClose} aria-label="Close modal">
-            ✕
-          </button>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <button
+              className="mini-btn"
+              onClick={() => {
+                const url = `${window.location.origin}/api/actions/market/${view.rule.marketId.toString()}`;
+                void navigator.clipboard?.writeText(url);
+                onNotice(`Copied Solana Blink Action URL: ${url}`);
+              }}
+            >
+              Copy Blink URL
+            </button>
+            <button className="close-button" onClick={onClose} aria-label="Close modal">
+              ✕
+            </button>
+          </div>
         </div>
 
         <div className="modal-tabs">
@@ -303,8 +315,8 @@ export function MarketDetailModal({
                     value={swapDir}
                     onChange={(e) => setSwapDir(e.target.value as SwapDirection)}
                   >
-                    <option value="usdcToYes">Buy YES (mUSDC → YES)</option>
-                    <option value="usdcToNo">Buy NO (mUSDC → NO)</option>
+                    <option value="usdcToYes">Buy YES — Protection (mUSDC → YES)</option>
+                    <option value="usdcToNo">Buy NO — Underwrite (mUSDC → NO)</option>
                     <option value="yesToUsdc">Sell YES (YES → mUSDC)</option>
                     <option value="noToUsdc">Sell NO (NO → mUSDC)</option>
                     <option value="yesToNo">Flip YES → NO</option>

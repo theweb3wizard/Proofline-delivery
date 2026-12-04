@@ -18,7 +18,7 @@ jobs:
     name: Build & Deploy Proofline to Solana Devnet
     runs-on: ubuntu-24.04
     env:
-      SOLANA_VERSION: "2.1.0"
+      SOLANA_VERSION: "2.2.14"
       ANCHOR_VERSION: "0.31.1"
     steps:
       - uses: actions/checkout@v4

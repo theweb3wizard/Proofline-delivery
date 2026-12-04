@@ -48,7 +48,7 @@ jobs:
     name: Anchor Build, Rust Tests & Security Lint
     runs-on: ubuntu-24.04
     env:
-      SOLANA_VERSION: "2.2.20"
+      SOLANA_VERSION: "4.4.2"
       ANCHOR_VERSION: "0.31.3"
     steps:
       - uses: actions/checkout@v4
@@ -95,7 +95,7 @@ jobs:
         run: |
           cargo generate-lockfile
           cargo update -p anchor-lang@1.2.2 --precise 0.31.3 || true
-          cargo build-sbf
+          cargo build-sbf --arch v0
           mkdir -p target/idl
           anchor idl build -o target/idl/proofline.json
 

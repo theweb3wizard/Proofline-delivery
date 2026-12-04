@@ -97,7 +97,7 @@ pub mod proofline {
             ProoflineError::InvalidMetadataProgram
         );
         require!(
-            !name.is_empty() && name.as_bytes().len() <= 64,
+            !name.is_empty() && name.len() <= 64,
             ProoflineError::InvalidMarketName
         );
         // Mirrors the current PREDICT program's five-minute minimum and 50-year maximum.
@@ -117,11 +117,10 @@ pub mod proofline {
                 && max_settlement_slot - target_slot <= MAX_SETTLEMENT_WINDOW_SLOTS,
             ProoflineError::InvalidSettlementWindow
         );
-        require!(max_age_slots > 0 && max_age_slots <= 512, ProoflineError::InvalidOracleFreshness);
+        require!((1..=512).contains(&max_age_slots), ProoflineError::InvalidOracleFreshness);
         require!(min_feed_samples > 0, ProoflineError::InvalidSamplePolicy);
         require!(
-            authority_funding_lamports >= MIN_AUTHORITY_FUNDING
-                && authority_funding_lamports <= MAX_AUTHORITY_FUNDING,
+            (MIN_AUTHORITY_FUNDING..=MAX_AUTHORITY_FUNDING).contains(&authority_funding_lamports),
             ProoflineError::InvalidAuthorityFunding
         );
         require!(
@@ -130,7 +129,7 @@ pub mod proofline {
             ProoflineError::InvalidAuthorityAccount
         );
 
-        validate_predict_pdas(&ctx.accounts, market_id)?;
+        validate_predict_pdas(ctx.accounts, market_id)?;
 
         // The PDA is the PREDICT market's authority AND rent payer.
         invoke(
@@ -150,7 +149,7 @@ pub mod proofline {
             market_id,
             end_ts,
             &name,
-            &ctx.accounts,
+            ctx.accounts,
         );
         let market_id_bytes = market_id.to_le_bytes();
         let authority_bump = [ctx.bumps.market_authority];
@@ -579,7 +578,7 @@ fn build_predict_initialize_market_ix(
     let mut data = anchor_discriminator("global:initialize_market").to_vec();
     data.extend_from_slice(&market_id.to_le_bytes());
     data.extend_from_slice(&end_ts.to_le_bytes());
-    data.extend_from_slice(&(name.as_bytes().len() as u32).to_le_bytes());
+    data.extend_from_slice(&(name.len() as u32).to_le_bytes());
     data.extend_from_slice(name.as_bytes());
     data.extend_from_slice(&5_000u16.to_le_bytes()); // 50/50 opening price.
 

@@ -17,7 +17,7 @@ mod errors;
 mod state;
 
 pub use errors::ProoflineError;
-pub use state::{ComparisonOperator, ResolutionRule};
+pub use state::{AssetPair, ComparisonOperator, ResolutionRule};
 
 declare_id!("Fi6Q6QoKgYscoUnxXXeo8R1hcHYmXVaBuAKV9jBtyap7");
 
@@ -26,29 +26,46 @@ declare_id!("Fi6Q6QoKgYscoUnxXXeo8R1hcHYmXVaBuAKV9jBtyap7");
 pub const PREDICT_PROGRAM_ID: Pubkey = pubkey!("GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y");
 pub const TOKEN_METADATA_PROGRAM_ID: Pubkey = pubkey!("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
 pub const USDC_E8_TO_SWITCHBOARD_E18: i128 = 10_000_000_000;
-/// Minimum rent buffer for PREDICT Market (443B) + 2 Mints (82B*2) + Vault (165B) + 2 Metadata (~607B*2).
-pub const MIN_AUTHORITY_FUNDING: u64 = 30_000_000; // 0.03 SOL
+/// Minimum rent buffer: PREDICT Market (443B) + 2 Mints + Vault + 2 Metadata (~0.0202 SOL)
+/// plus the 0.01 SOL permissionless settler bounty.
+pub const MIN_AUTHORITY_FUNDING: u64 = 40_000_000; // 0.04 SOL
 pub const MAX_AUTHORITY_FUNDING: u64 = 250_000_000; // 0.25 SOL
-pub const MAX_SETTLEMENT_WINDOW_SLOTS: u64 = 512;
+pub const SETTLER_BOUNTY_LAMPORTS: u64 = 10_000_000; // 0.01 SOL paid to first valid settler
+/// Tight primary observation window (~25 seconds) to prevent cherry-picking.
+pub const PRIMARY_WINDOW_SLOTS: u64 = 64;
+/// Maximum total settlement window (~13.5 minutes) so congestion never strands user funds.
+pub const MAX_SETTLEMENT_WINDOW_SLOTS: u64 = 2048;
 pub const MAX_MARKET_DURATION_SECS: i64 = 50 * 365 * 24 * 60 * 60;
-/// Must be replaced with the verified Switchboard SOL/USD feed hash before deployment.
-/// Zero is a fail-closed placeholder: market creation is disabled until pinned.
+
+/// Must be replaced with verified Switchboard devnet feed hashes before deployment.
+/// Zero is a fail-closed placeholder: market creation for a pair is disabled until pinned.
 pub const APPROVED_SOL_USD_FEED_ID: [u8; 32] = [0u8; 32];
+pub const APPROVED_BTC_USD_FEED_ID: [u8; 32] = [0u8; 32];
+pub const APPROVED_ETH_USD_FEED_ID: [u8; 32] = [0u8; 32];
+
+pub fn approved_feed_for_pair(pair: AssetPair) -> [u8; 32] {
+    match pair {
+        AssetPair::SolUsd => APPROVED_SOL_USD_FEED_ID,
+        AssetPair::BtcUsd => APPROVED_BTC_USD_FEED_ID,
+        AssetPair::EthUsd => APPROVED_ETH_USD_FEED_ID,
+    }
+}
 
 #[program]
 pub mod proofline {
     use super::*;
 
     /// Create a PREDICT market with a per-market Proofline PDA as its authority.
-    /// The creator funds the PDA's PREDICT account-creation costs, but does not
-    /// become the market resolver. Resolution rules are stored in a separate
-    /// PDA and have no update instruction.
+    /// The creator funds the PDA's PREDICT account-creation costs + settler bounty,
+    /// but does not become the market resolver. Resolution rules are stored in a
+    /// separate write-once PDA and have no update instruction.
     #[allow(clippy::too_many_arguments)]
     pub fn create_market(
         ctx: Context<CreateMarket>,
         market_id: u64,
         end_ts: i64,
         name: String,
+        pair: AssetPair,
         feed_id: [u8; 32],
         threshold_e8: u64,
         comparison: ComparisonOperator,
@@ -85,8 +102,10 @@ pub mod proofline {
             end_ts <= clock.unix_timestamp.saturating_add(MAX_MARKET_DURATION_SECS),
             ProoflineError::InvalidMarketDuration
         );
-        require!(APPROVED_SOL_USD_FEED_ID != [0u8; 32], ProoflineError::FeedNotConfigured);
-        require!(feed_id == APPROVED_SOL_USD_FEED_ID, ProoflineError::InvalidFeedId);
+
+        let expected_feed = approved_feed_for_pair(pair);
+        require!(expected_feed != [0u8; 32], ProoflineError::FeedNotConfigured);
+        require!(feed_id == expected_feed, ProoflineError::InvalidFeedId);
         require!(threshold_e8 > 0, ProoflineError::InvalidThreshold);
         require!(target_slot > clock.slot, ProoflineError::InvalidTargetSlot);
         require!(
@@ -109,10 +128,7 @@ pub mod proofline {
 
         validate_predict_pdas(&ctx.accounts, market_id)?;
 
-        // The PDA is the PREDICT market's authority AND rent payer. It is
-        // system-owned and has no data, so the System Program can debit it
-        // during PREDICT's normal initialize_market CPI. The creator supplies
-        // this per-market funding in the same atomic transaction.
+        // The PDA is the PREDICT market's authority AND rent payer.
         invoke(
             &system_instruction::transfer(
                 &ctx.accounts.creator.key(),
@@ -160,10 +176,11 @@ pub mod proofline {
         )?;
 
         let rule_hash = hashv(&[
-            b"PROOFLINE_RULE_V1",
+            b"PROOFLINE_RULE_V2",
             ctx.accounts.market.key().as_ref(),
             ctx.accounts.creator.key().as_ref(),
             &market_id.to_le_bytes(),
+            &[pair_tag(pair)],
             &feed_id,
             &threshold_e8.to_le_bytes(),
             &[comparison_tag(comparison)],
@@ -179,6 +196,7 @@ pub mod proofline {
         rule.market = ctx.accounts.market.key();
         rule.creator = ctx.accounts.creator.key();
         rule.market_id = market_id;
+        rule.pair = pair;
         rule.feed_id = feed_id;
         rule.threshold_e8 = threshold_e8;
         rule.comparison = comparison;
@@ -201,6 +219,7 @@ pub mod proofline {
             market: rule.market,
             creator: rule.creator,
             market_id,
+            pair: pair_tag(pair),
             rule_hash,
             feed_id,
             threshold_e8,
@@ -211,9 +230,11 @@ pub mod proofline {
         Ok(())
     }
 
-    /// Permissionless settlement. The verified Switchboard quote is checked
-    /// against the immutable rule, then Proofline invokes PREDICT's existing
-    /// creator-authority resolver using the market-authority PDA signature.
+    /// Permissionless settlement with a 0.01 SOL keeper bounty.
+    /// During the primary window [target_slot, target_slot + PRIMARY_WINDOW_SLOTS],
+    /// only quotes signed within that tight window are accepted to prevent cherry-picking.
+    /// If the primary window elapses without settlement, the fallback window up to
+    /// max_settlement_slot opens so user funds are never stranded.
     pub fn settle_market(ctx: Context<SettleMarket>) -> Result<()> {
         let clock = &ctx.accounts.clock;
         let rule = &mut ctx.accounts.rule;
@@ -235,8 +256,6 @@ pub mod proofline {
             ProoflineError::AuthorityMismatch
         );
 
-        // Switchboard QuoteVerifier validates oracle signatures, queue
-        // authorization, signed slot hash and maximum quote age.
         let verified_quote = QuoteVerifier::new()
             .queue(&ctx.accounts.queue)
             .slothash_sysvar(&ctx.accounts.slothashes)
@@ -257,19 +276,21 @@ pub mod proofline {
         let raw_value = feed.feed_value();
         require!(raw_value > 0, ProoflineError::InvalidOracleValue);
 
-        // Switchboard feed values use 1e18 fixed-point precision. The rule
-        // stores USD * 1e8. All comparisons are integer-only (no float math).
         let threshold_e18 = (rule.threshold_e8 as i128)
             .checked_mul(USDC_E8_TO_SWITCHBOARD_E18)
             .ok_or(ProoflineError::InvalidThreshold)?;
         let yes_wins = evaluate_comparison(raw_value, threshold_e18, rule.comparison);
 
-        // quote_account.slot is the oracle-signed slot. It must be within the
-        // committed window; transaction submission time cannot rewrite it.
         let signed_slot = ctx.accounts.quote_account.slot;
         require!(signed_slot >= rule.target_slot, ProoflineError::QuoteBeforeTarget);
         require!(signed_slot <= rule.max_settlement_slot, ProoflineError::QuoteAfterWindow);
         require!(signed_slot <= clock.slot, ProoflineError::QuoteFromFuture);
+
+        // Enforce tight primary window while still allowing fallback if missed.
+        let primary_end = rule.target_slot.saturating_add(PRIMARY_WINDOW_SLOTS);
+        if clock.slot <= primary_end {
+            require!(signed_slot <= primary_end, ProoflineError::QuoteAfterWindow);
+        }
 
         let observed_value_e8 = raw_value / USDC_E8_TO_SWITCHBOARD_E18;
         require!(
@@ -277,7 +298,7 @@ pub mod proofline {
             ProoflineError::InvalidOracleValue
         );
 
-        let side_byte = if yes_wins { 0u8 } else { 1u8 }; // PREDICT Side::Yes=0, Side::No=1.
+        let side_byte = if yes_wins { 0u8 } else { 1u8 };
         let resolve_ix = build_predict_resolve_market_ix(
             ctx.accounts.predict_program.key(),
             ctx.accounts.market.key(),
@@ -301,27 +322,27 @@ pub mod proofline {
             &[authority_seeds],
         )?;
 
-        rule.settled = true;
-        rule.settled_value_e8 = observed_value_e8 as u64;
-        rule.settled_slot = signed_slot;
-        rule.settled_at = clock.unix_timestamp;
-        rule.winning_side = if yes_wins { 1 } else { 2 };
-        rule.settled_by = ctx.accounts.settler.key();
+        // Pay the permissionless settler bounty from the authority PDA buffer.
+        let available = ctx.accounts.market_authority.lamports();
+        let bounty_paid = available.min(SETTLER_BOUNTY_LAMPORTS);
+        if bounty_paid > 0 {
+            let bounty_ix = system_instruction::transfer(
+                &ctx.accounts.market_authority.key(),
+                &ctx.accounts.settler.key(),
+                bounty_paid,
+            );
+            invoke_signed(
+                &bounty_ix,
+                &[
+                    ctx.accounts.market_authority.to_account_info(),
+                    ctx.accounts.settler.to_account_info(),
+                    ctx.accounts.system_program.to_account_info(),
+                ],
+                &[authority_seeds],
+            )?;
+        }
 
-        emit!(MarketSettled {
-            market: rule.market,
-            rule_hash: rule.rule_hash,
-            feed_id: rule.feed_id,
-            threshold_e8: rule.threshold_e8,
-            observed_value_e8: rule.settled_value_e8,
-            signed_slot,
-            settled_at: rule.settled_at,
-            winning_side: rule.winning_side,
-            settler: rule.settled_by,
-        });
-
-        // Return the unused account-creation SOL buffer to the original
-        // creator after the only authority-signing action has completed.
+        // Return any remaining rent buffer to the creator.
         let remaining = ctx.accounts.market_authority.lamports();
         if remaining > 0 {
             let refund_ix = system_instruction::transfer(
@@ -339,6 +360,26 @@ pub mod proofline {
                 &[authority_seeds],
             )?;
         }
+
+        rule.settled = true;
+        rule.settled_value_e8 = observed_value_e8 as u64;
+        rule.settled_slot = signed_slot;
+        rule.settled_at = clock.unix_timestamp;
+        rule.winning_side = if yes_wins { 1 } else { 2 };
+        rule.settled_by = ctx.accounts.settler.key();
+
+        emit!(MarketSettled {
+            market: rule.market,
+            rule_hash: rule.rule_hash,
+            feed_id: rule.feed_id,
+            threshold_e8: rule.threshold_e8,
+            observed_value_e8: rule.settled_value_e8,
+            signed_slot,
+            settled_at: rule.settled_at,
+            winning_side: rule.winning_side,
+            settler: rule.settled_by,
+            settler_bounty_lamports: bounty_paid,
+        });
         Ok(())
     }
 }
@@ -390,6 +431,7 @@ pub struct CreateMarket<'info> {
 
 #[derive(Accounts)]
 pub struct SettleMarket<'info> {
+    #[account(mut)]
     pub settler: Signer<'info>,
     /// CHECK: PREDICT-owned market; its address is matched to the immutable rule in the handler.
     #[account(mut, owner = PREDICT_PROGRAM_ID)]
@@ -425,6 +467,7 @@ pub struct ResolutionRuleCommitted {
     pub market: Pubkey,
     pub creator: Pubkey,
     pub market_id: u64,
+    pub pair: u8,
     pub rule_hash: [u8; 32],
     pub feed_id: [u8; 32],
     pub threshold_e8: u64,
@@ -445,12 +488,21 @@ pub struct MarketSettled {
     /// 1 = YES, 2 = NO.
     pub winning_side: u8,
     pub settler: Pubkey,
+    pub settler_bounty_lamports: u64,
 }
 
 fn comparison_tag(comparison: ComparisonOperator) -> u8 {
     match comparison {
         ComparisonOperator::GreaterThanOrEqual => 0,
         ComparisonOperator::LessThanOrEqual => 1,
+    }
+}
+
+fn pair_tag(pair: AssetPair) -> u8 {
+    match pair {
+        AssetPair::SolUsd => 0,
+        AssetPair::BtcUsd => 1,
+        AssetPair::EthUsd => 2,
     }
 }
 
@@ -586,9 +638,12 @@ mod tests {
     }
 
     #[test]
-    fn comparison_tags_match_borsh_enum_order() {
+    fn enum_tags_match_borsh_order() {
         assert_eq!(comparison_tag(ComparisonOperator::GreaterThanOrEqual), 0);
         assert_eq!(comparison_tag(ComparisonOperator::LessThanOrEqual), 1);
+        assert_eq!(pair_tag(AssetPair::SolUsd), 0);
+        assert_eq!(pair_tag(AssetPair::BtcUsd), 1);
+        assert_eq!(pair_tag(AssetPair::EthUsd), 2);
     }
 
     #[test]

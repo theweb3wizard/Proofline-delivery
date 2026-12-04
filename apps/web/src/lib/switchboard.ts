@@ -9,9 +9,9 @@ import type {
 } from "@solana/web3.js";
 import { buildSettleMarketInstruction } from "./controller";
 
-export function getSwitchboardFeedId(): string {
-  const feedId = process.env.NEXT_PUBLIC_SWITCHBOARD_FEED_ID;
-  if (!feedId) throw new Error("NEXT_PUBLIC_SWITCHBOARD_FEED_ID is not configured.");
+export function getSwitchboardFeedId(override?: string): string {
+  const feedId = override || process.env.NEXT_PUBLIC_SWITCHBOARD_FEED_ID;
+  if (!feedId) throw new Error("Switchboard feed ID is not configured.");
   const normalized = feedId.toLowerCase().replace(/^0x/, "");
   if (!/^[0-9a-f]{64}$/.test(normalized)) throw new Error("Switchboard feed ID must be 32-byte hex.");
   return `0x${normalized}`;
@@ -32,15 +32,16 @@ export interface SettlementInstructionBundle {
 /**
  * Build Switchboard's managed quote update instructions and append Proofline's
  * settlement instruction. The instructions must be submitted atomically in
- * this order. This uses the current managed-update API, not legacy PullFeed.
+ * this order.
  */
 export async function buildSettlementInstructionBundle(args: {
   connection: Connection;
   wallet: ProoflineWallet;
   creator: PublicKey;
   marketId: bigint;
+  feedId?: string;
 }): Promise<SettlementInstructionBundle> {
-  const feedId = getSwitchboardFeedId();
+  const feedId = getSwitchboardFeedId(args.feedId);
   const anchorProgram = await sb.AnchorUtils.loadProgramFromConnection(
     args.connection,
     args.wallet as Parameters<typeof sb.AnchorUtils.loadProgramFromConnection>[1],

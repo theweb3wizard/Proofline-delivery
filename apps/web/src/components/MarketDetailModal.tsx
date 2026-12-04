@@ -182,6 +182,7 @@ export function MarketDetailModal({
         wallet,
         creator: view.rule.creator,
         marketId: view.rule.marketId,
+        feedId: view.rule.feedId,
       });
       const tx = new Transaction().add(...bundle.instructions);
       const sig = await sendAndConfirmWalletTransaction(connection, wallet, tx);
@@ -345,10 +346,11 @@ export function MarketDetailModal({
                 </div>
 
                 <div className="trade-box">
-                  <span className="field-label">PROVIDE LIQUIDITY (BOOTSTRAP POOL)</span>
+                  <span className="field-label">PROVIDE LIQUIDITY (PREDICT pm-AMM)</span>
                   <p className="mini-help">
-                    Deposit mUSDC into PREDICT&apos;s pm-AMM pool to earn trading fees and enable
-                    swaps.
+                    Deposit mUSDC into PREDICT&apos;s Paradigm pm-AMM. Dynamic liquidity decays as{" "}
+                    <code>L_eff = L_0·√(T−t)</code> so LPs are protected from toxic arbitrage near
+                    expiry.
                   </p>
                   <label className="field-label">DEPOSIT AMOUNT (mUSDC)</label>
                   <div className="threshold-field">
@@ -546,8 +548,10 @@ export function MarketDetailModal({
                 </div>
 
                 <p className="mini-help">
-                  Any wallet (including Burner B) can submit Switchboard&apos;s managed oracle
-                  update + Proofline&apos;s <code>settle_market</code> in one atomic transaction.
+                  Any wallet (including Burner B or an autonomous Keeper) can submit
+                  Switchboard&apos;s managed oracle update + Proofline&apos;s{" "}
+                  <code>settle_market</code> in one atomic tx to earn the{" "}
+                  <b>0.01 SOL settler bounty</b>.
                 </p>
 
                 <button

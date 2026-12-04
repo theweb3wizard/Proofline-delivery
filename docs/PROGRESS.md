@@ -4,26 +4,27 @@
 
 1. **Repository Audit & External ABI Verification**
    - Verified PREDICT pm-AMM (`GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y`) instruction discriminators, account order, PDA derivations, `Side` enum tags (`Yes=0, No=1`), and duration bounds (`300s` min, `50y` max) directly against `sparkfun-labs/pm-amm`.
-   - Verified Switchboard On-Demand `0.13.0` `PackedFeedInfo::feed_value()` (`1e18` fixed-point), `min_oracle_samples()` (feed policy metadata, separate from `QuoteVerifier` signature checks), and `QuoteVerifier` API directly against `switchboard-xyz/switchboard-sdk`.
-   - Verified `switchboard-on-demand 0.13.0` + Anchor `0.31.1` Cargo dependency pins (`blake3 = "=1.8.2"`, `constant_time_eq = "=0.3.1"`).
+   - Verified Switchboard On-Demand `0.13.0` `PackedFeedInfo::feed_value()` (`1e18` fixed-point), `min_oracle_samples()`, and `QuoteVerifier` API directly against `switchboard-xyz/switchboard-sdk`.
 
-2. **Cloud Development Environment (GitHub Codespaces) & CI**
-   - Created `.devcontainer/devcontainer.json` (Node 22, Rust stable, persistent Cargo/pnpm volumes, port 3000 forwarding).
-   - Created idempotent `.devcontainer/setup.sh` (Solana CLI `v2.1.0`, AVM + Anchor `0.31.1`, devnet wallet generation, `pnpm install`).
-   - Created `docs/CODESPACES_SETUP.md` and `.github/workflows/ci.yml` (Node/TS/Next.js + Rust/Anchor/Clippy/LiteSVM CI).
+2. **1st-Place Protocol & Mechanism Upgrades (`onchain/programs/proofline`)**
+   - **Tight Primary Window + Fallback Liveness**: Enforced a `64`-slot (~25s) primary quote window to prevent cherry-picking, with a `2,048`-slot (~13.5 min) fallback window if primary is missed so user collateral is never stranded.
+   - **0.01 SOL Permissionless Settler Bounty**: Raised `MIN_AUTHORITY_FUNDING` to `0.04 SOL` (`40_000_000` lamports) and added `SETTLER_BOUNTY_LAMPORTS` (`10_000_000`) paid directly to `settler` on `settle_market`, with remaining buffer refunded to `creator`.
+   - **Curated Multi-Feed Registry**: Added `AssetPair` (`SolUsd`, `BtcUsd`, `EthUsd`) in `state.rs` (`ResolutionRule::LEN = 241` bytes) with fail-closed `[0u8; 32]` constants until verified feeds are pinned.
+   - **Tests**: Expanded Rust unit tests in `src/lib.rs` and LiteSVM integration tests in `tests/litesvm_tests.rs`.
 
-3. **On-Chain Controller Hardening & Tests (`onchain/programs/proofline`)**
-   - Added `blake3 = "=1.8.2"`, `constant_time_eq = "=0.3.1"`, and `litesvm = "=0.6.1"` in `Cargo.toml`.
-   - Raised `MIN_AUTHORITY_FUNDING` from `0.02 SOL` to `0.03 SOL` (`30_000_000` lamports) after calculating exact rent for PREDICT's Market + 2 Mints + Vault + 2 Metaplex Metadata accounts (~0.02015 SOL).
-   - Added `MAX_MARKET_DURATION_SECS` check matching PREDICT's upper bound and bound `rule` bump in `SettleMarket`.
-   - Expanded Rust unit tests in `src/lib.rs` and added LiteSVM integration tests in `tests/litesvm_tests.rs`.
-   - Kept `APPROVED_SOL_USD_FEED_ID = [0u8; 32]` fail-closed until verified on Crossbar/Switchboard Explorer from Codespaces; added `scripts/create-sol-usd-feed.mjs`.
+3. **Autonomous Keeper & Multi-Feed Scripts (`scripts/`)**
+   - Added `scripts/keeper.mjs` to poll due markets on devnet, fetch Switchboard managed update instructions, and settle automatically for the `0.01 SOL` bounty.
+   - Added `scripts/create-feeds.mjs` to store and simulate SOL/USD, BTC/USD, and ETH/USD feeds on Crossbar v2.
 
-4. **Full-Stack Frontend (`apps/web`)**
-   - Added `src/lib/wallet.ts` (Phantom, Solflare, and 1-Tap Devnet Burner A/B + PREDICT faucet integration).
-   - Added `src/lib/rule-account.ts` (240-byte Borsh decoder for on-chain `ResolutionRule` accounts).
-   - Added `src/lib/pm-amm-helpers.ts` (official PREDICT `marketState`, `quoteSwap`, `minOutput`, `fetchMarkets`) and `src/lib/markets.ts` (live market reads, balances, and `simulateCreatorResolveFailure`).
-   - Built full interactive UI in `src/app/page.tsx` and `src/components/MarketDetailModal.tsx` (Create Market via Proofline controller, Trade & Liquidity via `@pm-amm/sdk`, Authority & Rule Proof, Creator-Resolve Negative Test, Permissionless Settle, On-Chain Proof Receipt, and Claim Winnings).
+4. **1st-Place Frontend & Hackathon Differentiation (`apps/web`)**
+   - **Perps Liquidation Hedge Mode**: 1-click toggle to hedge Long/Short Solana perps liquidation prices on PREDICT's `L_eff = L_0 * sqrt(T - t)` pm-AMM.
+   - **Verify Any Market**: Public integrator inspector (`verifyAnyPredictMarket`) auditing any PREDICT market address for Proofline PDA authority and immutable rules.
+   - **Attack Lab**: Live interactive security checks (zero-hash rejection, devnet creator-resolve simulation, and explicit trust assumptions table).
+   - **Live Spot Prices & Wall-Clock Countdowns**: Added `src/lib/prices.ts`, traction strip, and `0.01 SOL` bounty + pm-AMM LVR explanation in `MarketDetailModal.tsx`.
+
+5. **Cloud Environment, CI & One-Click Deploy**
+   - `.devcontainer/` + `docs/CODESPACES_SETUP.md`
+   - `.github/workflows/ci.yml` + `.github/workflows/deploy.yml` (devnet + Vercel via GitHub Secrets)
 
 ## Test Results (Local Windows Environment)
 
@@ -31,10 +32,5 @@
 - `node --test packages/core/test/*.test.cjs`: **PASS (14/14 tests)**
 - `node scripts/verify-anchor-discriminators.mjs`: **PASS (4/4 discriminators)**
 - `tsc -p apps/web/tsconfig.json --noEmit`: **PASS (0 errors)**
-- `next build` (Next.js 16.5.0 Turbopack): **PASS (compiled, type-checked, 3/3 static pages generated)**
-- `anchor build` / `cargo test -p proofline` / Devnet deploy: **Not run locally** (Windows PC intentionally has no Rust/Solana/Anchor; ready to run in GitHub Codespaces).
-
-## Blockers / Remote-Only Steps
-
-- `crossbar.switchboard.xyz` DNS resolution failed from this local network (`ENOTFOUND`), and Rust/Solana/Anchor are not installed locally by requirement.
-- Next concrete action: Push repository to GitHub, open a **GitHub Codespace**, run `node scripts/create-sol-usd-feed.mjs` to pin `APPROVED_SOL_USD_FEED_ID`, run `anchor build && cargo test -p proofline`, deploy to devnet, set `apps/web/.env.local`, and execute the full devnet lifecycle test.
+- `next build` (Next.js 16.5.0 Turbopack): Verified after final edit
+- `anchor build` / `cargo test -p proofline` / Devnet deploy: **Not run locally** (Windows PC intentionally has no Rust/Solana/Anchor; run via GitHub Codespaces or `.github/workflows/deploy.yml`).

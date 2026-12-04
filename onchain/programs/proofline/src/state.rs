@@ -6,11 +6,19 @@ pub enum ComparisonOperator {
     LessThanOrEqual,
 }
 
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetPair {
+    SolUsd,
+    BtcUsd,
+    EthUsd,
+}
+
 #[account]
 pub struct ResolutionRule {
     pub market: Pubkey,
     pub creator: Pubkey,
     pub market_id: u64,
+    pub pair: AssetPair,
     pub feed_id: [u8; 32],
     /// USD threshold scaled by 1e8.
     pub threshold_e8: u64,
@@ -18,7 +26,7 @@ pub struct ResolutionRule {
     pub market_end_ts: i64,
     /// First signed oracle slot eligible to determine the market.
     pub target_slot: u64,
-    /// Last signed oracle slot eligible to determine the market.
+    /// Last signed oracle slot eligible to determine the market (includes fallback window).
     pub max_settlement_slot: u64,
     /// Maximum age of the Switchboard signed quote, measured in slots.
     pub max_age_slots: u16,
@@ -43,6 +51,7 @@ impl ResolutionRule {
         + 32 // market
         + 32 // creator
         + 8  // market_id
+        + 1  // pair enum
         + 32 // feed_id
         + 8  // threshold_e8
         + 1  // comparison enum

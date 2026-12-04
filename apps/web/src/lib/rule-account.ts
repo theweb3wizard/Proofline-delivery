@@ -1,14 +1,15 @@
 import { Buffer } from "buffer";
 import { Connection, PublicKey } from "@solana/web3.js";
-import type { ComparisonOperator } from "@proofline/core";
+import type { AssetPair, ComparisonOperator } from "@proofline/core";
 
-export const RESOLUTION_RULE_LEN = 240;
+export const RESOLUTION_RULE_LEN = 241;
 
 export interface OnChainResolutionRule {
   address: PublicKey;
   market: PublicKey;
   creator: PublicKey;
   marketId: bigint;
+  pair: AssetPair;
   feedId: string; // 0x-prefixed 64-hex
   thresholdE8: bigint;
   comparison: ComparisonOperator;
@@ -28,6 +29,12 @@ export interface OnChainResolutionRule {
   bump: number;
 }
 
+function decodePair(byte: number): AssetPair {
+  if (byte === 1) return "BTC/USD";
+  if (byte === 2) return "ETH/USD";
+  return "SOL/USD";
+}
+
 export function decodeResolutionRule(address: PublicKey, data: Buffer): OnChainResolutionRule {
   if (data.length < RESOLUTION_RULE_LEN) {
     throw new Error(`Invalid ResolutionRule account size: ${data.length} bytes (expected ${RESOLUTION_RULE_LEN}).`);
@@ -40,6 +47,8 @@ export function decodeResolutionRule(address: PublicKey, data: Buffer): OnChainR
   offset += 32;
   const marketId = data.readBigUInt64LE(offset);
   offset += 8;
+  const pair = decodePair(data.readUInt8(offset));
+  offset += 1;
   const feedId = `0x${data.subarray(offset, offset + 32).toString("hex")}`;
   offset += 32;
   const thresholdE8 = data.readBigUInt64LE(offset);
@@ -80,6 +89,7 @@ export function decodeResolutionRule(address: PublicKey, data: Buffer): OnChainR
     market,
     creator,
     marketId,
+    pair,
     feedId,
     thresholdE8,
     comparison,

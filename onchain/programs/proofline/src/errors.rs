@@ -12,19 +12,19 @@ pub enum ProoflineError {
     InvalidMarketName,
     #[msg("Market duration must be more than five minutes")]
     InvalidMarketDuration,
-    #[msg("Authority funding must be between 0.03 and 0.25 SOL")]
+    #[msg("Authority funding must be between 0.04 and 0.25 SOL (includes 0.01 SOL settler bounty)")]
     InvalidAuthorityFunding,
     #[msg("Market authority PDA must be an empty system account")]
     InvalidAuthorityAccount,
-    #[msg("Approved SOL/USD Switchboard feed ID has not been pinned in the program before deployment")]
+    #[msg("Approved Switchboard feed ID for this pair has not been pinned in the program before deployment")]
     FeedNotConfigured,
-    #[msg("Feed ID does not match the pinned SOL/USD Switchboard feed") ]
+    #[msg("Feed ID does not match the pinned Switchboard feed for this asset pair")]
     InvalidFeedId,
     #[msg("Threshold must be positive")]
     InvalidThreshold,
     #[msg("Target slot must be in the future")]
     InvalidTargetSlot,
-    #[msg("Settlement window is invalid or exceeds 512 slots")]
+    #[msg("Settlement window is invalid or exceeds 2048 slots")]
     InvalidSettlementWindow,
     #[msg("Oracle freshness must be between 1 and 512 slots")]
     InvalidOracleFreshness,

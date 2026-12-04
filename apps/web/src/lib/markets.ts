@@ -64,7 +64,7 @@ export async function fetchAllProoflineMarkets(
     const state = market ? marketState(market, now) : null;
     const thresholdFormatted = formatE8(rule.thresholdE8.toString());
     const question = buildQuestion({
-      pair: "SOL/USD",
+      pair: rule.pair,
       feedId: rule.feedId,
       comparison: rule.comparison,
       thresholdUsd: thresholdFormatted,
@@ -148,5 +148,90 @@ export async function simulateCreatorResolveFailure(
     rejected: err !== null,
     logs: sim.value.logs ?? [],
     errorSummary: err ? JSON.stringify(err) : "Unexpectedly succeeded",
+  };
+}
+
+export interface MarketVerificationReport {
+  marketAddress: string;
+  predictMarketFound: boolean;
+  predictAuthority: string | null;
+  expectedProoflineAuthority: string | null;
+  authorityIsProoflinePda: boolean;
+  ruleFound: boolean;
+  ruleAddress: string | null;
+  pair: string | null;
+  feedId: string | null;
+  ruleHash: string | null;
+  settled: boolean;
+  verdict: "PASS" | "FAIL";
+  summary: string;
+}
+
+/**
+ * Public integrator check: inspects any PREDICT market address on-chain to verify
+ * whether its authority is a Proofline PDA and whether an immutable ResolutionRule exists.
+ */
+export async function verifyAnyPredictMarket(
+  connection: Connection,
+  predictClient: PmAmmClient,
+  prooflineProgramId: PublicKey,
+  marketAddressStr: string,
+): Promise<MarketVerificationReport> {
+  const marketPubkey = new PublicKey(marketAddressStr.trim());
+  const market = await predictClient.fetchMarket(marketPubkey).catch(() => null);
+  if (!market) {
+    return {
+      marketAddress: marketPubkey.toBase58(),
+      predictMarketFound: false,
+      predictAuthority: null,
+      expectedProoflineAuthority: null,
+      authorityIsProoflinePda: false,
+      ruleFound: false,
+      ruleAddress: null,
+      pair: null,
+      feedId: null,
+      ruleHash: null,
+      settled: false,
+      verdict: "FAIL",
+      summary: "No PREDICT Market account found at this address.",
+    };
+  }
+
+  const marketId = BigInt(market.marketId.toString());
+  const expectedPda = deriveMarketAuthorityPda(prooflineProgramId, marketId);
+  const authorityIsProoflinePda = market.authority.equals(expectedPda);
+
+  const [rulePda] = PublicKey.findProgramAddressSync(
+    [Buffer.from("rule"), marketPubkey.toBuffer()],
+    prooflineProgramId,
+  );
+  const ruleInfo = await connection.getAccountInfo(rulePda, "confirmed");
+  let rule: OnChainResolutionRule | null = null;
+  if (ruleInfo) {
+    const { decodeResolutionRule } = await import("./rule-account");
+    try {
+      rule = decodeResolutionRule(rulePda, Buffer.from(ruleInfo.data));
+    } catch {
+      rule = null;
+    }
+  }
+
+  const pass = authorityIsProoflinePda && rule !== null;
+  return {
+    marketAddress: marketPubkey.toBase58(),
+    predictMarketFound: true,
+    predictAuthority: market.authority.toBase58(),
+    expectedProoflineAuthority: expectedPda.toBase58(),
+    authorityIsProoflinePda,
+    ruleFound: rule !== null,
+    ruleAddress: rule ? rule.address.toBase58() : null,
+    pair: rule?.pair ?? null,
+    feedId: rule?.feedId ?? null,
+    ruleHash: rule?.ruleHash ?? null,
+    settled: rule?.settled ?? false,
+    verdict: pass ? "PASS" : "FAIL",
+    summary: pass
+      ? `PASS: Market authority is Proofline PDA ${expectedPda.toBase58().slice(0, 8)}… and immutable ${rule!.pair} rule is committed.`
+      : "FAIL: Market authority is a wallet or external program, NOT a Proofline PDA. Creator can manually resolve.",
   };
 }

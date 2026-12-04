@@ -2,7 +2,7 @@ use anchor_lang::solana_program::hash::hash;
 use anchor_lang::{AccountSerialize, AnchorSerialize};
 use litesvm::LiteSVM;
 use proofline::{
-    ComparisonOperator, ResolutionRule, APPROVED_SOL_USD_FEED_ID, MIN_AUTHORITY_FUNDING,
+    AssetPair, ComparisonOperator, ResolutionRule, APPROVED_SOL_USD_FEED_ID, MIN_AUTHORITY_FUNDING,
     PREDICT_PROGRAM_ID, TOKEN_METADATA_PROGRAM_ID,
 };
 use solana_sdk::{
@@ -105,6 +105,7 @@ fn build_create_market_ix(
     market_id.serialize(&mut data).unwrap();
     end_ts.serialize(&mut data).unwrap();
     name.to_string().serialize(&mut data).unwrap();
+    0u8.serialize(&mut data).unwrap(); // AssetPair::SolUsd
     feed_id.serialize(&mut data).unwrap();
     threshold_e8.serialize(&mut data).unwrap();
     0u8.serialize(&mut data).unwrap(); // GreaterThanOrEqual
@@ -240,6 +241,7 @@ fn settle_market_rejects_already_settled_and_unexpired_rules() {
         market: anchor_lang::prelude::Pubkey::new_from_array(market.to_bytes()),
         creator: anchor_lang::prelude::Pubkey::new_from_array(creator.pubkey().to_bytes()),
         market_id,
+        pair: AssetPair::SolUsd,
         feed_id: [0xaa; 32],
         threshold_e8: 200 * 100_000_000,
         comparison: ComparisonOperator::GreaterThanOrEqual,
@@ -279,7 +281,7 @@ fn settle_market_rejects_already_settled_and_unexpired_rules() {
     let ix = Instruction {
         program_id,
         accounts: vec![
-            AccountMeta::new_readonly(settler.pubkey(), true),
+            AccountMeta::new(settler.pubkey(), true),
             AccountMeta::new(market, false),
             AccountMeta::new(rule_pda, false),
             AccountMeta::new(creator.pubkey(), false),

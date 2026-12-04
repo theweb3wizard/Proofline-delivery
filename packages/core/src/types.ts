@@ -1,5 +1,6 @@
 export type ComparisonOperator = "gte" | "lte";
 export type WinningSide = "yes" | "no";
+export type AssetPair = "SOL/USD" | "BTC/USD" | "ETH/USD";
 
 /**
  * Canonical rule for the eligible Switchboard-signed quote supplied to the first
@@ -8,7 +9,7 @@ export type WinningSide = "yes" | "no";
  * values in the on-chain program (USD * 1e8).
  */
 export interface ResolutionRuleDraft {
-  pair: "SOL/USD";
+  pair: AssetPair;
   feedId: string;
   comparison: ComparisonOperator;
   thresholdUsd: string;

@@ -8,13 +8,29 @@ import {
   SystemProgram,
   TransactionInstruction,
 } from "@solana/web3.js";
-import { compileRule, usdToE8, type ResolutionRuleDraft } from "@proofline/core";
+import { compileRule, usdToE8, type AssetPair, type ResolutionRuleDraft } from "@proofline/core";
 import { deriveProoflineMarketAddresses, encodeU64LE } from "./addresses";
 
 // Anchor discriminators: sha256("global:<instruction>")[0..8].
 const CREATE_MARKET_DISCRIMINATOR = Buffer.from([103, 226, 97, 235, 200, 188, 251, 254]);
 const SETTLE_MARKET_DISCRIMINATOR = Buffer.from([193, 153, 95, 216, 166, 6, 144, 217]);
-const DEFAULT_AUTHORITY_FUNDING_LAMPORTS = 100_000_000n; // 0.1 SOL; verify rent needs on devnet.
+const DEFAULT_AUTHORITY_FUNDING_LAMPORTS = 100_000_000n; // 0.1 SOL (covers rent + 0.01 SOL settler bounty; excess refunded)
+
+export function getApprovedFeedForPair(pair: AssetPair): string {
+  const raw =
+    pair === "SOL/USD"
+      ? process.env.NEXT_PUBLIC_SWITCHBOARD_FEED_ID
+      : pair === "BTC/USD"
+        ? process.env.NEXT_PUBLIC_SWITCHBOARD_BTC_FEED_ID
+        : process.env.NEXT_PUBLIC_SWITCHBOARD_ETH_FEED_ID;
+  return raw?.trim().replace(/^0x/i, "").toLowerCase() ?? "";
+}
+
+function pairTag(pair: AssetPair): number {
+  if (pair === "SOL/USD") return 0;
+  if (pair === "BTC/USD") return 1;
+  return 2;
+}
 
 function encodeI64LE(value: bigint | number): Buffer {
   const n = BigInt(value);
@@ -57,13 +73,12 @@ export interface CreateControllerMarketInput {
 /**
  * Build Proofline `create_market` instruction using the exact account and
  * Borsh argument order defined in onchain/programs/proofline/src/lib.rs.
- * The connected creator signs/pays, while market authority is a Proofline PDA.
  */
 export function buildCreateMarketInstruction(input: CreateControllerMarketInput): TransactionInstruction {
   const compiled = compileRule(input.rule);
-  const approvedFeedId = process.env.NEXT_PUBLIC_SWITCHBOARD_FEED_ID?.trim().replace(/^0x/i, "").toLowerCase();
+  const approvedFeedId = getApprovedFeedForPair(compiled.pair);
   if (!approvedFeedId || parseFeedId(compiled.feedId).toString("hex") !== approvedFeedId) {
-    throw new Error("Market feed must exactly match the pinned NEXT_PUBLIC_SWITCHBOARD_FEED_ID.");
+    throw new Error(`Feed ID for ${compiled.pair} must match the pinned Switchboard feed.`);
   }
   const addresses = deriveProoflineMarketAddresses(input.marketId);
   const funding = input.authorityFundingLamports ?? DEFAULT_AUTHORITY_FUNDING_LAMPORTS;
@@ -74,6 +89,7 @@ export function buildCreateMarketInstruction(input: CreateControllerMarketInput)
     encodeU64LE(input.marketId),
     encodeI64LE(input.endTs),
     encodeString(input.name),
+    Buffer.from([pairTag(compiled.pair)]),
     parseFeedId(compiled.feedId),
     encodeU64LE(usdToE8(input.rule.thresholdUsd)),
     Buffer.from([comparisonTag]),
@@ -115,13 +131,13 @@ export interface SettleControllerMarketInput {
   quoteAccount: PublicKey;
 }
 
-/** Build permissionless Proofline `settle_market`; append it after Switchboard's managed update instructions. */
+/** Build permissionless Proofline `settle_market`; settler receives 0.01 SOL bounty. */
 export function buildSettleMarketInstruction(input: SettleControllerMarketInput): TransactionInstruction {
   const addresses = deriveProoflineMarketAddresses(input.marketId);
   return new TransactionInstruction({
     programId: addresses.prooflineProgramId,
     keys: [
-      { pubkey: input.settler, isSigner: true, isWritable: false },
+      { pubkey: input.settler, isSigner: true, isWritable: true },
       { pubkey: addresses.market, isSigner: false, isWritable: true },
       { pubkey: addresses.rule, isSigner: false, isWritable: true },
       { pubkey: input.creator, isSigner: false, isWritable: true },

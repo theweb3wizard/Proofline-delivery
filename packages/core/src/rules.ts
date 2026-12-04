@@ -1,7 +1,8 @@
 import type { CanonicalResolutionRule, ResolutionRuleDraft, RuleIssue } from "./types";
 
 const FEED_ID_RE = /^(0x)?[0-9a-fA-F]{64}$/;
-const SLOT_LIMIT = 512;
+const SLOT_LIMIT = 2048;
+const MAX_AGE_LIMIT = 512;
 
 export function normalizeFeedId(feedId: string): string {
   const compact = feedId.trim().replace(/^0x/i, "").toLowerCase();
@@ -44,8 +45,8 @@ export function validateRule(draft: ResolutionRuleDraft): RuleIssue[] {
   if (draft.maxSettlementSlot - draft.targetSlot > SLOT_LIMIT) {
     issues.push({ field: "maxSettlementSlot", message: `Settlement window cannot exceed ${SLOT_LIMIT} slots.` });
   }
-  if (!Number.isInteger(draft.maxAgeSlots) || draft.maxAgeSlots < 1 || draft.maxAgeSlots > SLOT_LIMIT) {
-    issues.push({ field: "maxAgeSlots", message: `Quote freshness must be between 1 and ${SLOT_LIMIT} slots.` });
+  if (!Number.isInteger(draft.maxAgeSlots) || draft.maxAgeSlots < 1 || draft.maxAgeSlots > MAX_AGE_LIMIT) {
+    issues.push({ field: "maxAgeSlots", message: `Quote freshness must be between 1 and ${MAX_AGE_LIMIT} slots.` });
   }
   if (!Number.isInteger(draft.minFeedSamples) || draft.minFeedSamples < 1 || draft.minFeedSamples > 255) {
     issues.push({ field: "minFeedSamples", message: "Minimum feed sample policy must be between 1 and 255." });

@@ -28,7 +28,7 @@ test('rejects inverted and excessively long settlement windows', () => {
   const draft = validDraft();
   draft.maxSettlementSlot = 999;
   assert.ok(core.validateRule(draft).some(x => x.field === 'maxSettlementSlot'));
-  draft.maxSettlementSlot = 2000;
+  draft.maxSettlementSlot = 3500;
   assert.ok(core.validateRule(draft).some(x => x.field === 'maxSettlementSlot'));
 });
 

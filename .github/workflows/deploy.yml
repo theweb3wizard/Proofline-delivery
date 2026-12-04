@@ -1,0 +1,95 @@
+name: Deploy Proofline (Devnet + Vercel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_program:
+        description: "Build and deploy Proofline controller to Solana Devnet"
+        type: boolean
+        default: true
+      deploy_web:
+        description: "Deploy Next.js frontend to Vercel"
+        type: boolean
+        default: true
+
+jobs:
+  deploy-devnet:
+    if: ${{ inputs.deploy_program }}
+    name: Build & Deploy Proofline to Solana Devnet
+    runs-on: ubuntu-24.04
+    env:
+      SOLANA_VERSION: "2.1.0"
+      ANCHOR_VERSION: "0.31.1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libudev-dev libclang-dev clang llvm protobuf-compiler jq
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: onchain
+
+      - name: Install Solana & Anchor CLI
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v${{ env.SOLANA_VERSION }}/install)"
+          export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
+          cargo install --git https://github.com/coral-xyz/anchor avm --locked
+          avm install ${{ env.ANCHOR_VERSION }}
+          avm use ${{ env.ANCHOR_VERSION }}
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> $GITHUB_PATH
+          echo "$HOME/.avm/bin" >> $GITHUB_PATH
+
+      - name: Configure Devnet Wallet from GitHub Secret
+        env:
+          DEVNET_DEPLOY_KEYPAIR: ${{ secrets.DEVNET_DEPLOY_KEYPAIR }}
+        run: |
+          test -n "$DEVNET_DEPLOY_KEYPAIR" || { echo "Missing DEVNET_DEPLOY_KEYPAIR secret"; exit 1; }
+          mkdir -p ~/.config/solana
+          echo "$DEVNET_DEPLOY_KEYPAIR" > ~/.config/solana/id.json
+          solana config set --url devnet
+          solana balance || solana airdrop 2 --url devnet || true
+
+      - name: Build, Test & Deploy Anchor Program
+        working-directory: onchain
+        run: |
+          anchor build
+          cargo test -p proofline
+          anchor deploy --provider.cluster devnet
+
+  deploy-vercel:
+    if: ${{ inputs.deploy_web }}
+    name: Deploy Frontend to Vercel
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies & verify
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm verify:core
+
+      - name: Deploy to Vercel
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          test -n "$VERCEL_TOKEN" || { echo "Missing VERCEL_TOKEN secret"; exit 1; }
+          npx vercel pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx vercel build --prod --token="$VERCEL_TOKEN"
+          npx vercel deploy --prebuilt --prod --token="$VERCEL_TOKEN"

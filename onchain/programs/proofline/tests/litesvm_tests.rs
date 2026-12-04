@@ -220,8 +220,10 @@ fn settle_market_rejects_already_settled_and_unexpired_rules() {
         Pubkey::find_program_address(&[b"market", &market_id.to_le_bytes()], &predict_id);
     let (rule_pda, rule_bump) =
         Pubkey::find_program_address(&[b"rule", market.as_ref()], &program_id);
-    let (_, auth_bump) =
-        Pubkey::find_program_address(&[b"market-authority", &market_id.to_le_bytes()], &program_id);
+    let (_, auth_bump) = Pubkey::find_program_address(
+        &[b"market-authority", &market_id.to_le_bytes()],
+        &program_id,
+    );
 
     // Seed a PREDICT-owned market stub account
     svm.set_account(

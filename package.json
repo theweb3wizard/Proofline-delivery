@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "packageManager": "pnpm@9.15.0",
   "scripts": {
-    "verify:core": "./scripts/verify-core.sh",
+    "verify:core": "bash ./scripts/verify-core.sh",
     "dev": "pnpm --filter @proofline/web dev",
     "build": "pnpm --filter @proofline/web build",
     "verify:web-syntax": "node scripts/verify-web-syntax.mjs",

@@ -18,8 +18,8 @@ idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "switchboard-on-de
 anchor-debug = []
 
 [dependencies]
-anchor-lang = "0.31.3"
-anchor-spl = { version = "0.31.3", features = ["token"] }
+anchor-lang = "=0.31.3"
+anchor-spl = { version = "=0.31.3", features = ["token"] }
 switchboard-on-demand = { version = "0.13.0", features = ["anchor", "devnet"] }
 bytemuck = "1.14"
 # Pin these for Anchor 0.31.3 + switchboard-on-demand 0.13.0 compatibility

@@ -292,7 +292,7 @@ export default function Home() {
             Buffer.from("market"),
             (() => {
               const b = Buffer.alloc(8);
-              b.writeBigUInt64LE(marketId);
+              new DataView(b.buffer, b.byteOffset, 8).setBigUint64(0, marketId, true);
               return b;
             })(),
           ],

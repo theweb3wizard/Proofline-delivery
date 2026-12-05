@@ -41,7 +41,7 @@ function encodeI64LE(value: bigint | number): Buffer {
   const n = BigInt(value);
   if (n < -(2n ** 63n) || n > (2n ** 63n - 1n)) throw new RangeError("Value is outside i64 range.");
   const bytes = Buffer.alloc(8);
-  bytes.writeBigInt64LE(n);
+  new DataView(bytes.buffer, bytes.byteOffset, 8).setBigInt64(0, n, true);
   return bytes;
 }
 

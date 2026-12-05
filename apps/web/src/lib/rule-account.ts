@@ -40,27 +40,28 @@ export function decodeResolutionRule(address: PublicKey, data: Buffer): OnChainR
     throw new Error(`Invalid ResolutionRule account size: ${data.length} bytes (expected ${RESOLUTION_RULE_LEN}).`);
   }
 
+  const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let offset = 8; // Skip 8-byte Anchor account discriminator
   const market = new PublicKey(data.subarray(offset, offset + 32));
   offset += 32;
   const creator = new PublicKey(data.subarray(offset, offset + 32));
   offset += 32;
-  const marketId = data.readBigUInt64LE(offset);
+  const marketId = dv.getBigUint64(offset, true);
   offset += 8;
   const pair = decodePair(data.readUInt8(offset));
   offset += 1;
   const feedId = `0x${data.subarray(offset, offset + 32).toString("hex")}`;
   offset += 32;
-  const thresholdE8 = data.readBigUInt64LE(offset);
+  const thresholdE8 = dv.getBigUint64(offset, true);
   offset += 8;
   const comparisonByte = data.readUInt8(offset);
   offset += 1;
   const comparison: ComparisonOperator = comparisonByte === 0 ? "gte" : "lte";
-  const marketEndTs = data.readBigInt64LE(offset);
+  const marketEndTs = dv.getBigInt64(offset, true);
   offset += 8;
-  const targetSlot = data.readBigUInt64LE(offset);
+  const targetSlot = dv.getBigUint64(offset, true);
   offset += 8;
-  const maxSettlementSlot = data.readBigUInt64LE(offset);
+  const maxSettlementSlot = dv.getBigUint64(offset, true);
   offset += 8;
   const maxAgeSlots = data.readUInt16LE(offset);
   offset += 2;
@@ -70,11 +71,11 @@ export function decodeResolutionRule(address: PublicKey, data: Buffer): OnChainR
   offset += 32;
   const settled = data.readUInt8(offset) === 1;
   offset += 1;
-  const settledValueE8 = data.readBigUInt64LE(offset);
+  const settledValueE8 = dv.getBigUint64(offset, true);
   offset += 8;
-  const settledSlot = data.readBigUInt64LE(offset);
+  const settledSlot = dv.getBigUint64(offset, true);
   offset += 8;
-  const settledAt = data.readBigInt64LE(offset);
+  const settledAt = dv.getBigInt64(offset, true);
   offset += 8;
   const winningSide = data.readUInt8(offset) as 0 | 1 | 2;
   offset += 1;

@@ -18,7 +18,7 @@ export function encodeU64LE(value: bigint | number): Buffer {
   const n = BigInt(value);
   if (n < 0n || n > (2n ** 64n - 1n)) throw new RangeError("Value is outside u64 range.");
   const bytes = Buffer.alloc(8);
-  bytes.writeBigUInt64LE(n);
+  new DataView(bytes.buffer, bytes.byteOffset, 8).setBigUint64(0, n, true);
   return bytes;
 }
 
